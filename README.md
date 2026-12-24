@@ -89,4 +89,7 @@ A big thank you to [MH1412](https://github.com/mh1412): the video decoder builds
 ## Licence
 GPL-2.0-only, see [LICENSE](LICENSE). Exceptions and other people's parts: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Not connected with Caddx, Walksnail or Artosyn; the names are used only to say what this works with.
 
+## Support
+Like it? You can [chip in €1 on Ko-fi](https://ko-fi.com/cynyxaerospace). The goal is €35 for an Ascent Lite and a VTX. The software stays free either way.
+
 [^mh1412]: Uses material from [Artosyn-Reverse-Engineering](https://github.com/mh1412/Artosyn-Reverse-Engineering) by MH1412, with permission: pilots, carrier scrambling, bit order and data scrambler. Details in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
