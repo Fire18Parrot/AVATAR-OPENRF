@@ -7,7 +7,7 @@
 //   -s 0|1   VTX ID in the searching beacons: 0 = ffffffff, 1 = its own (default: 0 for the usual VTX on 5839, else 1)
 //   -p 0,20  sending power, 0.25 dB a step above the lowest (default 0), a list goes on every 8 linked seconds; never above the adapter's calibrated level      -m  ask for more video      -M 0:0,4:3  the same with chosen patterns (Engine::ask), 9 linked seconds each
 //   -t s     stop after s seconds (default: until Ctrl-C, or until the player closes)
-//   -x CMD   send this command once there is telemetry, e.g. 4:5      -i   take commands from the keyboard, one per line
+//   -x CMD   send this command once there is telemetry, e.g. 4:5      -i   take commands from the keyboard, one per line; also more and less (video data)
 //   -r NAME  record: NAME.mkv, and NAME-2.mkv and so on when the picture size changes
 //   -2       use a second adapter as well, which only listens (its WiFi is gone meanwhile)
 //   -d DEV   /dev/bus/usb/BBB/DDD, opened as Android does it (default: search the USB bus)      -q   status only when something changes
@@ -67,7 +67,7 @@ int main(int c, char **v) {
     e.quality(more); if (!e.start_radio(fd, t)) { std::fprintf(stderr, "%s\n", field(e.status(), "error").c_str()); return 1; } o.t = std::thread([&] { o.run(); });
     std::string s, was, cs; bool bound = false; const auto t0 = std::chrono::steady_clock::now();
     for (int k = 0; !g_stop && (secs <= 0 || std::chrono::steady_clock::now() - t0 < std::chrono::seconds(secs)); k++) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(100)); if (keys) { pollfd p{0, POLLIN, 0}; char b[100]; if (poll(&p, 1, 0) > 0) { if (!std::fgets(b, sizeof b, stdin)) keys = false; else { std::string w(b); while (!w.empty() && uint8_t(w.back()) <= 32) w.pop_back(); if (!w.empty()) std::fprintf(say, "command %s %s\n", w.c_str(), e.command(w) ? "is being sent" : "refused"); } } }
+      std::this_thread::sleep_for(std::chrono::milliseconds(100)); if (keys) { pollfd p{0, POLLIN, 0}; char b[100]; if (poll(&p, 1, 0) > 0) { if (!std::fgets(b, sizeof b, stdin)) keys = false; else { std::string w(b); while (!w.empty() && uint8_t(w.back()) <= 32) w.pop_back(); if (w == "more" || w == "less") e.quality(w == "more"); else if (!w.empty()) std::fprintf(say, "command %s %s\n", w.c_str(), e.command(w) ? "is being sent" : "refused"); } } }
       if (k % 10) continue; if (!asks.empty() && field(e.status(), "link") == "true" && asince++ % 9 == 0 && an < asks.size()) { std::fprintf(say, "ASK %d:%d:%d\n", asks[an][0], asks[an][1], asks[an][2]); e.ask(asks[an][0], asks[an][1], asks[an][2]); an++; }   // 9 linked seconds each
       if (!steps.empty() && field(e.status(), "link") == "true" && since++ % 8 == 0 && step < steps.size()) e.power(steps[step++]);   // 8 linked seconds each
       s = e.status(); const std::string now = field(s, "state") + field(s, "link") + field(s, "problem") + field(s, "bind") + field(s, "bind_step") + field(s, "cmd_state"); if (!quiet || now != was) std::fprintf(say, "%s\n", s.c_str()); was = now;

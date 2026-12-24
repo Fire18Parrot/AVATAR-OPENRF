@@ -35,9 +35,9 @@ struct Shares {
 #ifdef AVRX_TWO
 template <class Track, class Slots> class SecondRx {
   using clk = std::chrono::steady_clock; struct Item { uint32_t n; std::shared_ptr<Shot> s; ShotResult r; };
-  const Tables &T; const Slots &sched; std::function<void(const std::string &)> log; std::function<void(const ShotResult &)> out; std::function<bool()> video; std::vector<uint32_t> iv;
+  const Tables &T; Slots sched; std::atomic<bool> redo{false}; std::function<void(const std::string &)> log; std::function<void(const ShotResult &)> out; std::function<bool()> video; std::function<bool(int)> useful; std::vector<uint32_t> iv;
   std::thread main; std::vector<std::thread> work; std::atomic<bool> halt{false}; std::mutex m; std::condition_variable cv; std::deque<Item> q; std::map<uint32_t, Item> done; uint32_t bn = 0, next = 0; bool end = false;
-  std::atomic<int64_t> off{-1}; Track tr; std::atomic<int> newgain{0}, shift{999}; int wait = 0, seen = 0, had = 0, best = -1, bestk = 0, hunt = 0, misses = 0; bool eu = false; std::map<int, int> votes; std::array<int64_t, 256> last{}; int64_t nb = 1000;
+  std::atomic<int64_t> off{-1}; Track tr; std::atomic<int> newgain{0}, shift{999}; int wait = 0, seen = 0, had = 0, best = -1, bestk = 0, hunt = 0, misses = 0, calm = 0; bool eu = false; std::map<int, int> votes; std::array<int64_t, 256> last{}; int64_t nb = 1000;
   void decoder(int mix) {
     Decoder d(T); d.mix20 = mix; std::unique_lock l(m);
     for (;;) { cv.wait(l, [&] { return end || !q.empty(); }); if (end) return; Item x = std::move(q.front()); q.pop_front(); l.unlock(); d.lock_shift = shift; x.r = d.shot(x.s->w.data(), 16320); l.lock(); const uint32_t n = x.n; done.emplace(n, std::move(x)); for (auto it = done.begin(); it != done.end() && it->first == next; it = done.erase(it), next++) follow(it->second); }
@@ -48,11 +48,11 @@ template <class Track, class Slots> class SecondRx {
     // The carrier shift first: a single capture can be six steps off, and then its timing is wrong, too. So by vote, before the timing is touched.
     if (shift == 999) { if (!video()) votes.clear(); else if (r.sync) { votes[r.shift]++; bool sure = false; for (auto &z : r.blocks) sure |= z.ok; if (sure) { votes.clear(); votes[r.shift] = 8; }   /* a whole block cannot come from a wrong shift */ int a = 0, b = 0, k = 0; for (auto &v : votes) if (v.second > a) { b = a; a = v.second; k = v.first; } else b = std::max(b, v.second); if (a >= 8 && a > 2 * b) { shift = k; votes.clear(); misses = 0; tr.have = false; tr.locked = 0; /* no restart(): the chip keeps the last correction, and the tracker must know it */ tr.pick = 0; hunt = seen = had = 0; best = -1; log("second adapter: carrier shift " + std::to_string(k)); } } level_gain(r); return; }
     tr.add(*x.s, r); bool ok = false; for (auto &b : r.blocks) if (b.ok) { ok = true; evm = b.evm; } blocks += ok;
-    if (r.sync) { if (ok && r.shift != shift) shift = r.shift; } if (ok) misses = 0; else if (++misses > 500) { misses = 0; shift = 999; votes.clear(); return; }   // about 3 s without a block: wrong shift, or the VTX is gone
+    if (r.sync) { if (ok && r.shift != shift) shift = r.shift; } if (calm > 0) calm--; const bool judge = calm <= 0 || video();   /* after a new schedule the VTX is called again: up to 6 s without video say nothing */ if (ok || !judge) misses = 0; else if (++misses > 500) { misses = 0; shift = 999; votes.clear(); return; }   // about 3 s without a block: wrong shift, or the VTX is gone
     // Counted are different blocks: on a wrong frame the VTX mostly repeats what it has just sent.
-    int fresh = 0; for (auto &b : r.blocks) if (b.ok) { nb++; int64_t &l = last[b.rec.seq & 255]; fresh += nb - l > 100; l = nb; }
-    if (tr.locked > 3) { seen++; had += fresh; if (seen >= 200) { const int y = had * 100 / seen; seen = had = 0;
-      if (hunt < 3) { if (y > best) { best = y; bestk = tr.pick; } tr.pick = ++hunt < 3 ? (tr.pick + 1) % 3 : bestk; tr.locked = 0; if (hunt == 3) log("second adapter: frame " + std::to_string(bestk) + ", " + std::to_string(best) + " new blocks in 100 captures"); }
+    int fresh = 0; for (auto &b : r.blocks) if (b.ok) { nb++; int64_t &l = last[b.rec.seq & 255]; fresh += nb - l > 100 && useful(b.rec.seq); l = nb; }
+    if (tr.locked > 3 && judge) { seen++; had += fresh; if (seen >= 200) { const int y = had * 100 / seen; seen = had = 0;
+      if (hunt < sched.div) { if (y > best) { best = y; bestk = tr.pick; } tr.pick = ++hunt < sched.div ? (tr.pick + 1) % sched.div : bestk; tr.locked = 0; if (hunt == sched.div && best < 25) { hunt = 0; best = -1; }   /* no video yet: a right frame gives 55 or more */ else if (hunt == sched.div) log("second adapter: frame " + std::to_string(bestk) + ", " + std::to_string(best) + " new blocks in 100 captures"); }
       else if (y < best * 7 / 10) { hunt = 0; best = -1; } } }
     level_gain(r); if (ok) out(r);
   }
@@ -63,10 +63,12 @@ template <class Track, class Slots> class SecondRx {
     std::string err; for (int turn = 0; turn < 4 && !halt; turn++) { if (turn) for (int i = 0; i < 30 && !halt; i++) std::this_thread::sleep_for(std::chrono::milliseconds(100)); if (halt) break;
       try {
         wsdr::OpenOpts o; if (!find(o, bus, port)) { if (!turn) log("second adapter: none found"); state = 3; return; }
-        state = 1; auto lg = std::make_shared<Logger>(); o.channel = primary; o.bw = 40; o.offset = 1; o.thermal_track = false; wsdr::Session s(lg); s.open(o); s.reg().set_cap(4); { std::lock_guard l(m); chip = s.chip(); eu = chip == "RTL8822E"; }
+        state = 1; auto lg = std::make_shared<Logger>(); lg->set_level(Logger::Level::Warn); o.channel = primary; o.bw = 40; o.offset = 1; o.thermal_track = false; wsdr::Session s(lg); s.open(o); s.reg().set_cap(4); { std::lock_guard l(m); chip = s.chip(); eu = chip == "RTL8822E"; }
         if (auto *dev = dynamic_cast<RtlJaguar3Device *>(s.radio()); dev && eu) if (const uint8_t cc = uint8_t(primary + 2); jaguar3::RadioManagementJaguar3::is_spur_combo_8822e(cc, CHANNEL_WIDTH_40)) dev->_radioManagement.spur_eliminate_8822e(0, CHANNEL_WIDTH_40);
-        { std::lock_guard l(m); tr.restart(); tr.pick = 0; hunt = seen = had = 0; best = -1; } if (halt) break; log("second adapter listens: " + chip); state = 2;
-        FrameLock fl(s, gain, iv); err = fl.run([&](Shot &&x) { std::lock_guard l(m); const uint32_t n = bn++; if (q.size() > (shift == 999 ? 1u : 24u)) { dropped++; done.emplace(n, Item{n, nullptr, {}}); } else { q.push_back({n, std::make_shared<Shot>(std::move(x)), {}}); cv.notify_one(); } return !halt.load(); }, [&] { return tr.out.exchange(0); }, [&] { return newgain.exchange(0); });   // no tx_period5: nothing is sent
+        log("second adapter listens: " + chip); state = 2;
+        do { std::vector<uint32_t> v; { std::lock_guard l(m); redo = false; tr.sd = sched; v = iv; tr.restart(); tr.pick = 0; hunt = seen = had = 0; best = -1; } if (halt) break;
+        FrameLock fl(s, gain, v); err = fl.run([&](Shot &&x) { std::lock_guard l(m); const uint32_t n = bn++; if (q.size() > (shift == 999 ? 1u : 24u)) { dropped++; done.emplace(n, Item{n, nullptr, {}}); } else { q.push_back({n, std::make_shared<Shot>(std::move(x)), {}}); cv.notify_one(); } return !halt && !redo; }, [&] { return tr.out.exchange(0); }, [&] { return newgain.exchange(0); });   // no tx_period5: nothing is sent
+        } while (redo && err.empty() && !halt);
       } catch (const std::exception &e) { err = e.what(); }
       if (!err.empty()) log("second adapter: " + err); }
     state = 3;
@@ -80,7 +82,8 @@ template <class Track, class Slots> class SecondRx {
 public:
   std::string chip; std::atomic<int> state{0}, gain{0x46}, dropped{0}; std::atomic<uint64_t> blocks{0}; std::atomic<float> level{0}, evm{0};   // state: 1 starting, 2 listening, 3 ended
   static std::string ports(libusb_device *d) { uint8_t b[8]; const int n = libusb_get_port_numbers(d, b, sizeof b); std::string p; for (int i = 0; i < n; i++) p += (i ? "." : "") + std::to_string(b[i]); return p; }
-  SecondRx(const Tables &t, const Slots &s, std::vector<uint32_t> i, std::function<void(const std::string &)> lg, std::function<void(const ShotResult &)> o, std::function<bool()> v) : T(t), sched(s), log(std::move(lg)), out(std::move(o)), video(std::move(v)), iv(std::move(i)) { tr.tx0 = &off; tr.firstslot = &off; }
+  SecondRx(const Tables &t, const Slots &s, std::vector<uint32_t> i, std::function<void(const std::string &)> lg, std::function<void(const ShotResult &)> o, std::function<bool()> v, std::function<bool(int)> u) : T(t), sched(s), log(std::move(lg)), out(std::move(o)), video(std::move(v)), useful(std::move(u)), iv(std::move(i)) { tr.sd = sched; tr.tx0 = &off; tr.firstslot = &off; }
+  void replan(const Slots &s, std::vector<uint32_t> i) { std::lock_guard l(m); sched = s; iv = std::move(i); redo = true; calm = 1200; misses = 0; }   // another schedule, while it runs
   void start(int primary, int centre, int mix, int bus, const std::string &port) { for (int i = 0; i < 2; i++) work.emplace_back([this, mix] { decoder(mix); }); main = std::thread([=, this] { run(primary, centre, bus, port); }); }
   ~SecondRx() { halt = true; if (main.joinable()) main.join(); { std::lock_guard l(m); end = true; } cv.notify_all(); for (auto &t : work) t.join(); }
 };

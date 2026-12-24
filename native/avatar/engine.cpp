@@ -50,10 +50,12 @@ namespace avrx { struct Shot { uint32_t n = 0, arm5 = 0, corr = 0, skipped = 0; 
 namespace avrx {
 using clk = std::chrono::steady_clock; using Bytes = std::vector<uint8_t>;
 static constexpr double kSym5 = 2304 / 22.4 * 5, kP0 = 35816, kP0b = 35815;    // symbol, nominal frame (fifths of a us)
-static constexpr int kPacket = 17813, kBeacons = 288, kLoop = 256, kDiv = 3, kDivFrom = 220, kWords = 16384;
+static constexpr int kPacket = 17813, kBeacons = 288, kLoop = 256, kDivFrom = 220, kWords = 16384;
 static constexpr int kShift = -2;                                              // the usual carrier shift of the VTX against the adapter (steps of 11 kHz)
 struct Slot { int frame, block; };                                             // frame after the answered one, block 0..3
-static const std::array<Slot, 4> kSched = {{{1, 0}, {1, 3}, {2, 3}, {0, 2}}};
+// When to call (every div-th frame) and which blocks to catch in between. The VTX repeats the four blocks of a frame in another order until it is called again.
+struct Sched { int div; std::vector<Slot> s; };
+static const Sched kSched = {3, {{1, 0}, {1, 3}, {2, 3}, {0, 2}}};             // one adapter: USB 2 has room for four captures in three frames
 static constexpr int64_t kPatience = 20000;                                     // the VTX scans ten channels: 2 to 11 s until it finds us (measured), then up to 2 s without a video block
 static double slot_off(const Slot &a) { return (2 + 12 * a.block) * kSym5; }
 static int64_t nowms() { return std::chrono::duration_cast<std::chrono::milliseconds>(clk::now().time_since_epoch()).count(); }
@@ -75,7 +77,7 @@ static float repeats(const std::vector<cf> &x, double scale) {
 
 // Tracks the VTX frame on the chip's clock and works out schedule corrections.
 struct Tracker {
-  double T = 0, P = kP0; bool have = false; int bad = 0; uint32_t word = 0x01000000; uint8_t tag = 1; std::atomic<uint32_t> out{0}; double err = 0, bias = 0; int locked = 0;
+  double T = 0, P = kP0; bool have = false; int bad = 0; uint32_t word = 0x01000000; uint8_t tag = 1; std::atomic<uint32_t> out{0}; double err = 0, bias = 0; int locked = 0; Sched sd = kSched;
   uint32_t last = 0; int64_t base = 0; bool first = true; std::atomic<int64_t> *tx0, *firstslot; int pick = 0; int64_t fid = 0; bool ever = false;   /* without beacons of our own: which of the three frames, and the number of the frame at T */
  
   int64_t wide(uint32_t a) { if (first) { first = false; last = a; base = 0; } base += int32_t(a - last); last = a; return base; }
@@ -90,7 +92,7 @@ struct Tracker {
         else { bad = 0; fid += std::llround(n); T += n * P + .15 * e; if (n > 0) P += .004 * e / n; } }
     }
     if (!have || s.corr != word) return;                                       // wait until the last correction is in force
-    const Slot &sl = kSched[size_t(s.parity) % kSched.size()]; double k = double((((sl.frame + pick - fid) % kDiv) + kDiv) % kDiv);
+    const int kDiv = sd.div; const Slot &sl = sd.s[size_t(s.parity) % sd.s.size()]; double k = double((((sl.frame + pick - fid) % kDiv) + kDiv) % kDiv);
     if (*tx0 >= 0 && *firstslot >= 0) { const int64_t id = int64_t(std::floor((T - double(*tx0)) / kP0b)) - *firstslot - kDivFrom; k = double((((sl.frame - id) % kDiv) + kDiv) % kDiv); }
     const double want = T + k * P + slot_off(sl) + 17 + bias; err = std::remainder(want - arm, P * kDiv); locked = std::abs(err) < 25 ? locked + 1 : 0;
     int c = int(std::lround(err)); if (c == 0) return; if (c < -3000) c += int(P * kDiv);
@@ -206,7 +208,7 @@ struct Engine::Impl {
     std::shared_ptr<const BeaconMaker> mk; { std::lock_guard l(mm); if (!plan) return false; if (!amk || amk_off != plan->beacon_off_hz) { amk = std::make_shared<BeaconMaker>(plan->beacon_off_hz); amk_off = plan->beacon_off_hz; } mk = amk; }
     const size_t n = body.size(); Bytes u{0xff, 0x5a, 0x0f, uint8_t(n), uint8_t(n >> 8)}; unsigned h = 0, s = 0; for (uint8_t x : u) h += x; u.push_back(uint8_t(h)); for (uint8_t x : body) s += x; u.insert(u.end(), body.begin(), body.end()); u.push_back(uint8_t(s)); u.push_back(uint8_t(s >> 8));
     BeaconPlan b = beacon_plan(found ? uint32_t(found) : target.vtx); b.mcs = ask_base == 2 ? 2 : 4; k.pk.clear();
-    for (size_t i = 0, q = 0; i < u.size(); i += 10, q++) { const size_t m = std::min<size_t>(10, u.size() - i); Bytes e{uint8_t(m << 2)}; e.insert(e.end(), u.begin() + long(i), u.begin() + long(i + m)); const int at = kLoop + 3 * int(q); Bytes x = mk->packet(beacon_message(b, BeaconKind::Connected, at, at - 150, e)); if (x.empty()) return false; k.pk.push_back(std::move(x)); }
+    for (size_t i = 0, q = 0; i < u.size(); i += 10, q++) { const size_t m = std::min<size_t>(10, u.size() - i); Bytes e{uint8_t(m << 2)}; e.insert(e.end(), u.begin() + long(i), u.begin() + long(i + m)); const int at = kLoop + div() * int(q); Bytes x = mk->packet(beacon_message(b, BeaconKind::Connected, at, at - 150, e)); if (x.empty()) return false; k.pk.push_back(std::move(x)); }
     return true;
   }
 
@@ -274,7 +276,7 @@ struct Engine::Impl {
   std::atomic<char> bstep{0};
   void push(Shot &&x) { auto sh = std::make_shared<Shot>(std::move(x)); std::lock_guard l(m); sh->n = bn++; if (q.size() > 48) { ndrop++; done.emplace(sh->n, Done{sh, {}}); } else { q.push_back(sh); cv.notify_one(); } }
   void begin(int64_t t0 = 0) {                                                // t0: when the radio started, 0 = a replay
-    end = false; since = t0; out_start(); next = bn = 0; q.clear(); done.clear(); tr.tx0 = &tx0; tr.firstslot = &first; tx0 = first = -1; tr.restart(); ro = Reorder{}; osd.reset(); ro.note = [this](const Bytes &u) { user_messages(u, [this](const Bytes &p) { if (p.size() > 2 && p[0] == 0x20 && p[1] == 0x42) osd.feed(&p[2], p.size() - 2, nowms()); }); }; pic = Pictures{}; pic.out = [this](const Bytes &b, bool k, bool c) { picture(b, k, c); };
+    end = false; since = t0; out_start(); next = bn = 0; q.clear(); done.clear();  tr.sd = plan1; tr.tx0 = &tx0; tr.firstslot = &first; tx0 = first = -1; tr.restart(); ro = Reorder{}; osd.reset(); ro.note = [this](const Bytes &u) { user_messages(u, [this](const Bytes &p) { if (p.size() > 2 && p[0] == 0x20 && p[1] == 0x42) osd.feed(&p[2], p.size() - 2, nowms()); }); }; pic = Pictures{}; pic.out = [this](const Bytes &b, bool k, bool c) { picture(b, k, c); };
     ro.out = [this](Bytes &&n) { pic.nal(std::move(n)); }; ro.gap = [] {}; shift = kShift; hunt = !usual(target); wide = hunt; idle = gwait = 0; votes.clear(); fulln = fulls = 0; shares = Shares{}; hl = Health{}; found = seen = 0; bind = target.bind ? kWaiting : kOff; onair = false; if (target.bind) { std::lock_guard l(bm); flow.start(nowms(), target.goggles, target.bind_until); bstep = 0; } width = height = 0; layout = -1; prefix = kurt = 0; lv.clear(); lastmsg.clear(); gain = 0x3c; newgain = 0; sent = relinks = missed = stall = 0; nrec = nbytes = nshot = ndrop = npics = nlost = ngot = 0; lastok = 0; busy = reading = false;
     { std::lock_guard l(sm); lt = 0; lb = lr = lp = ls = 0; tel.clear(); error.clear(); problem.clear(); cmdname.clear(); cmdstate.clear(); telat = 0; } { std::lock_guard l(cm); cmd.reset(); linkset = false; }
     for (int i = 0; i < std::max(1, cfg.threads); i++) workers.emplace_back([this] { priority(-4); auto d = std::make_unique<Decoder>(*T); std::unique_ptr<ReplyDecoder> rd; d->mix20 = int(std::lround(plan->video_off_hz / 1e6)); std::unique_lock l(m);
@@ -291,8 +293,14 @@ struct Engine::Impl {
     std::fclose(f); for (int i = 0; i < 100 && !halt; i++) { { std::lock_guard l(m); if (next == bn) break; } std::this_thread::sleep_for(std::chrono::milliseconds(20)); } finish();
   }
   Shares shares;   // under m
+  // Two adapters may share the slots: a call every second frame, and each catches three of the eight blocks sent until the next one. More video fits, but then one alone has only half.
+  Sched plan1 = kSched, plan2 = kSched; std::atomic<bool> sharing{false}, automore{true};   // plans: only the radio's thread
+  int div() const { return sharing ? 2 : 3; }
+  void share(bool on) { sharing = on; plan1 = on ? Sched{2, {{1, 0}, {1, 3}, {2, 1}}} : kSched; plan2 = on ? Sched{2, {{1, 1}, {2, 0}, {2, 3}}} : kSched; quality(more); }
+  void quality(bool m) { if (!automore) return; more = m; ask_base = m ? 3 : 4; ask_low = m && !sharing ? 2 : 0; ask_every = m ? sharing ? 5 : 6 : 0; }   // measured: 5:0 on step 3 with shared slots 8 Mbit/s (2 min, no dropout); 6:2 for one adapter
+  static std::vector<uint32_t> intervals(const Sched &p) { std::vector<uint32_t> iv; for (size_t i = 0; i < p.s.size(); i++) { const Slot &a = p.s[i], &b = p.s[(i + 1) % p.s.size()]; double d = ((b.frame - a.frame + p.div) % p.div) * kP0 + slot_off(b) - slot_off(a); if (d <= 0) d += p.div * kP0; iv.push_back(uint32_t(std::lround(d))); } return iv; }
 #ifdef AVRX_TWO
-  std::unique_ptr<SecondRx<Tracker, std::array<Slot, 4>>> rx2;   // under sm: made, removed, read from outside
+  std::unique_ptr<SecondRx<Tracker, Sched>> rx2;   // under sm: made, removed, read from outside
   void second(const ShotResult &r) {                                           // blocks of the second adapter; the first one's come through emit
     std::lock_guard l(m); for (auto &b : r.blocks) if (b.ok) { lastok = nowms(); const bool fresh = !shares.known(b.rec.seq); if (fresh) nbytes += uint64_t(b.rec.len); shares.add(b.rec.seq, 2); if (fresh && !b.rec.user.empty()) user_messages(b.rec.user, [&](const Bytes &p) { message(p); }); ro.push(b.rec.seq, b.rec.data, b.rec.user); }
   }
@@ -305,7 +313,7 @@ struct Engine::Impl {
 #ifdef AV_RADIO
 struct LogBuf : std::streambuf { std::function<void(const std::string &)> f; std::string s; int overflow(int c) override { if (c == '\n') { f(s); s.clear(); } else if (c >= 0) s += char(c); return c; } };
 void Engine::Impl::radio(int fd) {
-  set("starting"); begin(nowms()); std::string err; auto lg = std::make_shared<Logger>(); int faults = 0; std::atomic<bool> txend{false}; std::thread tx;
+  share(false); set("starting"); begin(nowms()); std::string err; auto lg = std::make_shared<Logger>(); lg->set_level(Logger::Level::Warn);   /* else a line for every packet */ int faults = 0; std::atomic<bool> txend{false}; std::thread tx;
   std::mutex tm; int64_t chip5 = -1, ahead = 0; clk::time_point chipt; std::atomic<int> starts{0};   // chip time since the first slot of the newest capture, and when that came in. ahead: chip time minus ours; captures come late at times, never early, so the largest counts
   auto ours = [] { return int64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(clk::now().time_since_epoch()).count() / 200); };
   std::vector<Bytes> PK, PKn, PQ, PQn;   /* PQ: the 32 loop beacons asking for rate step 5, then 3, then 2 (see quality) */ std::atomic<bool> linkready{false}; std::mutex qm; struct Ahead { int64_t n; BindFlow::Want w; Bytes p; }; std::deque<Ahead> sq; std::atomic<int64_t> nowat{0}; std::thread feed; std::string ferr;   // PKn: the link beacons made after binding; sq: beacons for the binding steps waiting to be sent, with their numbers
@@ -349,25 +357,37 @@ void Engine::Impl::radio(int fd) {
       if (sl - f0 > 840 && nowms() - lastok > 3000) { f0 = sl + 340; first = f0; cs = -1; quick = true; relinks++; log("no blocks for 3 s, linking again"); continue; }
       // Sometimes the VTX keeps answering (BPSK) and never goes to video; it lets go 2 s after our last searching beacon. Normally video comes 1.2 to 1.6 s after the start.
       if (sl - f0 <= 250) nbpsk = nvid = 0; else if (sl - f0 > 420 && sl - f0 < 840 && quick && nowms() - lastok > 1200 && nbpsk >= 30 && nvid * 4 < nbpsk) { f0 = sl + 100; first = f0; cs = -1; relinks++; nbpsk = nvid = 0; log("the VTX answers but sends no video, linking again"); continue; }
-      const int64_t i = sl - f0; if (i >= kDivFrom && (i - kDivFrom) % kDiv) continue;
+      const int64_t i = sl - f0; if (i >= kDivFrom && (i - kDivFrom) % div()) continue;
       std::shared_ptr<Cmd> cc; bool gaveup = false; { std::lock_guard l(cm); cc = cmd; if (cc && i >= kLoop + 64 && (i - kLoop) % 32 == 0 && cs < 0) { if (cc->tries >= (cc->quiet ? 2 : 12)) { gaveup = !cc->quiet; cmd.reset(); cc.reset(); } else { cc->tries++; cs = i; } } }
       if (gaveup) { std::lock_guard l(sm); cmdstate = "failed"; }
-      const size_t ck = cs >= 0 ? size_t(i - cs) / 3 : 0; const bool isc = cs >= 0 && cc && (i - cs) % 3 == 0 && ck < cc->pk.size(); if (cs >= 0 && !isc) cs = -1;
+      const size_t ck = cs >= 0 ? size_t(i - cs) / size_t(div()) : 0; const bool isc = cs >= 0 && cc && (i - cs) % div() == 0 && ck < cc->pk.size(); if (cs >= 0 && !isc) cs = -1;
       const Bytes c = isc ? wrap(cc->pk[ck]) : Bytes{}; const int ev = ask_every, lo = ask_low; const size_t at = size_t((i - kLoop) & 31); int up = i >= kLoop + 32 ? ask_base == 3 ? 32 : ask_base == 2 ? 64 : -1 : -1; if (!isc && i >= kLoop && ev > 0) { const int k = int(asked++ % unsigned(ev)); if (k == 0) up = ask_base == 3 ? -1 : 0; else if (k == 1 && lo) up = lo == 3 ? 32 : 64; }   /* above 3 comes 4 = PK, above 4 comes 5 */   /* up, then down: always in this order, so that the VTX never counts to a real change */
       const Bytes &p = isc ? c : up >= 0 ? PQ[size_t(up) + at] : PK[size_t(i < kBeacons ? i : kLoop + (i - kLoop) % 32)]; const bool g = dev->send_packet(p.data(), p.size()); sent++; bad = g ? 0 : bad + 1; if (bad > 20) { log("20 sends failed in a row"); break; } }
       txend = true; });
-    std::vector<uint32_t> iv; for (size_t i = 0; i < kSched.size(); i++) { const Slot &a = kSched[i], &b = kSched[(i + 1) % kSched.size()]; double d = ((b.frame - a.frame + kDiv) % kDiv) * kP0 + slot_off(b) - slot_off(a); if (d <= 0) d += kDiv * kP0; iv.push_back(uint32_t(std::lround(d))); }
+    struct Watch { int64_t at = 0, notbefore = 0; uint64_t n1 = 0, n2 = 0; int both = 0, single = 0, rl = 0; int64_t settle = 0; } wt; int turn = -1;   // turn: change to shared (1) or own slots (0)
 #ifdef AVRX_TWO
     struct Rx2End { Impl &e; ~Rx2End() { decltype(e.rx2) x; { std::lock_guard l(e.sm); x = std::move(e.rx2); } } } rx2end{*this};
-    if (target.second) { auto x = std::make_unique<SecondRx<Tracker, std::array<Slot, 4>>>(*T, kSched, iv, [this](const std::string &t) { log(t); }, [this](const ShotResult &r) { second(r); }, [this] { return nvid > 0 && nowms() - lastok < 500; }); libusb_device *d = libusb_get_device(s.handle()); x->start(oo.channel, plan->wifi_centre_mhz, int(std::lround(plan->video_off_hz / 1e6)), libusb_get_bus_number(d), SecondRx<Tracker, std::array<Slot, 4>>::ports(d)); std::lock_guard l(sm); rx2 = std::move(x); }
+    if (target.second) { auto x = std::make_unique<SecondRx<Tracker, Sched>>(*T, plan2, intervals(plan2), [this](const std::string &t) { log(t); }, [this](const ShotResult &r) { second(r); }, [this] { return nvid > 0 && nowms() - lastok < 500; }, [this](int seq) { if (!sharing) return true; std::lock_guard l(m); return !(shares.had[size_t(seq & 255)] & 1); });   /* sharing the slots: only blocks count that the first one does not have (yet) */ libusb_device *d = libusb_get_device(s.handle()); x->start(oo.channel, plan->wifi_centre_mhz, int(std::lround(plan->video_off_hz / 1e6)), libusb_get_bus_number(d), SecondRx<Tracker, Sched>::ports(d)); std::lock_guard l(sm); rx2 = std::move(x); }
 #endif
     priority(-16); while (!halt && !txend) {
-      { std::lock_guard l(m); tx0 = -1; tr.restart(); } FrameLock FL(s, gain, iv); FL.tx_period5 = 35815; uint32_t arm0 = 0; int64_t wide5 = 0; bool a0 = false; int high = 0; { std::lock_guard l(tm); chip5 = -1; starts++; } const auto rs = clk::now();
+      if (turn >= 0) { share(turn == 1); log(turn ? "two adapters share the slots, for more video" : "each adapter catches every block again"); bool lost; { std::lock_guard l(cm); lost = bool(cmd) && !cmd->quiet; cmd.reset(); } if (lost) { std::lock_guard l(sm); cmdstate = "failed"; } const int64_t t = nowms(); wt = {t, t + (!turn && more ? 30000 : 0)}; wt.rl = relinks; wt.settle = t + 12000; turn = -1;
+#ifdef AVRX_TWO
+        if (rx2) rx2->replan(plan2, intervals(plan2));
+#endif
+      }
+      { std::lock_guard l(m); tx0 = -1; tr.sd = plan1; tr.restart(); } FrameLock FL(s, gain, intervals(plan1)); FL.tx_period5 = 35815; uint32_t arm0 = 0; int64_t wide5 = 0; bool a0 = false; int high = 0; { std::lock_guard l(tm); chip5 = -1; starts++; } const auto rs = clk::now();
       err = FL.run([&](Shot &&x) { if (!a0) { a0 = true; arm0 = x.arm5; tx0 = 20000; } { std::lock_guard l(tm); if (chip5 >= 0) stall = std::max(int(stall), int(std::chrono::duration_cast<std::chrono::microseconds>(clk::now() - chipt).count())); wide5 += int32_t(x.arm5 - arm0); arm0 = x.arm5; const bool fresh = chip5 < 0; chip5 = wide5 - 20000 + int64_t(x.end_us * 5); const int64_t a = chip5 - ours(); high = !fresh && a > ahead + 5000 ? high + 1 : 0; if (!high || high > 3) ahead = fresh ? a : std::max(ahead - 10, a); else ahead -= 10; chipt = clk::now(); }
 #ifdef AVRX_DUMP   /* tests on the PC: keeps captures taken while a lower rate step is asked for, 600 for each */
       { static FILE *df = std::fopen(std::getenv("DUMP") ? std::getenv("DUMP") : "/dev/null", "wb"); static int dn[5] = {}; const int st = ask_base; if (st < 4 && df && dn[st]++ < 600) std::fwrite(x.w.data(), 8, x.w.size(), df); }
 #endif
-      /* - 10: the clocks may drift apart by 370 ppm; a jump of more than 1 ms ahead counts only after three in a row */ push(std::move(x)); if (const int w = std::clamp(int(want_power), 0, int(max_power)); w != now_power) { dev->SetTxPower(uint8_t(w)); now_power = w; log("sending power " + std::to_string(w) + ", the adapter reports " + std::to_string(dev->GetTxPowerState().ofdm_index)); } return !halt && !txend; }, [&] { return tr.out.exchange(0); }, [&] { return newgain.exchange(0); });
+      /* - 10: the clocks may drift apart by 370 ppm; a jump of more than 1 ms ahead counts only after three in a row */ push(std::move(x)); if (const int w = std::clamp(int(want_power), 0, int(max_power)); w != now_power) { dev->SetTxPower(uint8_t(w)); now_power = w; log("sending power " + std::to_string(w) + ", the adapter reports " + std::to_string(dev->GetTxPowerState().ofdm_index)); }
+#ifdef AVRX_TWO
+      // Twice a second: do both adapters deliver? Sharing needs 3 s of that; when one stops for 3 s, or less video is wanted, it ends.
+      if (const int64_t t = nowms(); rx2 && t - wt.at >= 500) { const uint64_t a = nrec, b = rx2->blocks; const bool ga = a > wt.n1 + 40, gb = rx2->state == 2 && b > wt.n2 + 40; wt.at = t; wt.n1 = a; wt.n2 = b; wt.both = ga && gb ? wt.both + 1 : 0; if (wt.rl != relinks) { wt.rl = relinks; wt.settle = t + 12000; } wt.single = ga != gb && t > wt.settle ? wt.single + 1 : 0;   /* after a new call the second one needs some seconds to find its frame */
+        const bool want = more && automore; bool idle; { std::lock_guard l(cm); idle = !cmd; }
+        if (!sharing && want && wt.both >= 6 && t > wt.notbefore && idle) turn = 1; else if (sharing && (wt.single >= 6 || (!want && idle))) turn = 0; if (turn >= 0) { std::lock_guard l(tm); chip5 = -1; return false; } }   /* chip5: the sender waits until the chip runs again */
+#endif
+      return !halt && !txend; }, [&] { return tr.out.exchange(0); }, [&] { return newgain.exchange(0); });
       if (!err.empty()) { log("stream fault: " + err); if (clk::now() - rs > std::chrono::seconds(60)) faults = 0; if (++faults > 5) break; }
     }
     txend = true; tx.join(); if (feed.joinable()) feed.join(); if (!ferr.empty()) err = ferr; if (!halt && err.empty() && bind != kFailed && bind != kPartial) err = "the adapter stopped sending";
@@ -395,8 +415,8 @@ bool Engine::start_radio(int fd, RadioTarget t) {
 }
 bool Engine::start_replay(const std::string &path, bool loop, RadioTarget t) { stop(); if (!p->aim(t)) return false; p->running = true; p->main = std::thread([this, path, loop] { p->replay(path, loop); p->running = false; std::lock_guard l(p->sm); if (p->state != "error") p->state = "stopped"; }); return true; }
 void Engine::power(int index) { p->want_power = std::clamp(index, 0, 127); }
-void Engine::quality(bool more) { if (more) ask(6, 2, 3); else ask(0, 0, 2); }   /* 6:2 on step 3: 3.6 Mbit/s, 60 pictures/s, 0.2 % lost. Step 4 with 3:3 gave 7-8, but the VTX dropped out twice in about five minutes */
-void Engine::ask(int every, int low, int base) { p->ask_base = base == 3 || base == 2 ? base : 4; p->ask_low = low == 3 || low == 2 ? low : 0; p->ask_every = every > 1 ? every : 0; p->more = every > 1; }
+void Engine::quality(bool more) { p->automore = true; p->quality(more); }   /* 6:2 on step 3: 3.6 Mbit/s, 60 pictures/s, 0.2 % lost. Step 4 with 3:3 gave 7-8, but the VTX dropped out twice in about five minutes */
+void Engine::ask(int every, int low, int base) { p->automore = false; p->ask_base = base == 3 || base == 2 ? base : 4; p->ask_low = low == 3 || low == 2 ? low : 0; p->ask_every = every > 1 ? every : 0; p->more = every > 1; }
 std::vector<uint16_t> Engine::osd(int known) { return p->osd.screen(known); }
 bool Engine::command(const std::string &name) {
   { std::lock_guard l(p->sm); if (p->state != "linking" || (p->bind != Impl::kOff && p->bind != Impl::kFound)) return false; }                // a replay has nobody to answer
@@ -414,7 +434,7 @@ std::string Engine::status() {
   static const char *const kBind[] = {"off", "waiting", "found", "failed", "partial"}; std::string bs; if (e.target.bind) { std::lock_guard lb(e.bm); bs = std::string(",\"bind_step\":\"") + e.flow.letter() + "\",\"bind_note\":\"" + e.flow.note + "\",\"candidate\":\"" + (e.flow.id ? hex8(e.flow.id) : "") + "\""; } char b2[400]; std::snprintf(b2, sizeof b2, "\"osd_frames\":%d,\"osd_bad\":%d,\"power\":%d,\"power_max\":%d,\"more\":%s,\"pics_dropped\":%llu,\"width\":%d,\"height\":%d,\"shift\":%d,\"layout\":%d,\"prefix\":%.2f,\"kurt\":%.2f", e.osd.frames(), e.osd.bad(), int(e.now_power), int(e.max_power), e.more ? "true" : "false", (unsigned long long)e.odrop, int(e.width), int(e.height), int(e.shift), int(e.layout), float(e.prefix), float(e.kurt));
   std::string two;
 #ifdef AVRX_TWO
-  if (e.rx2) { char b3[400]; static const char *const st[] = {"off", "starting", "listening", "ended"}; std::snprintf(b3, sizeof b3, ",\"rx2\":\"%s\",\"rx2_state\":\"%s\",\"rx2_blocks\":%llu,\"rx2_level\":%.0f,\"rx2_gain\":%d,\"rx2_evm\":%.1f,\"rx2_dropped\":%d,\"had_both\":%llu,\"had_first\":%llu,\"had_second\":%llu,\"had_none\":%llu", e.rx2->state == 2 ? e.rx2->chip.c_str() : "", st[e.rx2->state], (unsigned long long)e.rx2->blocks, float(e.rx2->level), int(e.rx2->gain), float(e.rx2->evm), int(e.rx2->dropped), (unsigned long long)h.both, (unsigned long long)h.one, (unsigned long long)h.two, (unsigned long long)h.none); two = b3; }
+  if (e.rx2) { char b3[400]; static const char *const st[] = {"off", "starting", "listening", "ended"}; std::snprintf(b3, sizeof b3, ",\"sharing\":%s,\"rx2\":\"%s\",\"rx2_state\":\"%s\",\"rx2_blocks\":%llu,\"rx2_level\":%.0f,\"rx2_gain\":%d,\"rx2_evm\":%.1f,\"rx2_dropped\":%d,\"had_both\":%llu,\"had_first\":%llu,\"had_second\":%llu,\"had_none\":%llu", e.sharing ? "true" : "false", e.rx2->state == 2 ? e.rx2->chip.c_str() : "", st[e.rx2->state], (unsigned long long)e.rx2->blocks, float(e.rx2->level), int(e.rx2->gain), float(e.rx2->evm), int(e.rx2->dropped), (unsigned long long)h.both, (unsigned long long)h.one, (unsigned long long)h.two, (unsigned long long)h.none); two = b3; }
 #endif
   return "{\"state\":\"" + e.state + "\",\"error\":\"" + esc(e.error) + "\",\"chip\":\"" + esc(e.chip) + "\",\"cmd\":\"" + e.cmdname + "\",\"cmd_state\":\"" + e.cmdstate + "\"," + b + ",\"channel\":" + std::to_string(e.target.channel_mhz) + ",\"vtx\":\"" + hex8(e.found ? uint32_t(e.found) : e.target.bind ? 0xffffffffu : e.target.vtx) + "\",\"bind\":\"" + kBind[e.bind] + "\"" + bs + (e.found ? ",\"found\":\"" + hex8(e.found) + "\"" : "") + (e.seen ? ",\"on_screen\":\"" + hex8(e.seen) + "\"" : "") + ",\"problem\":\"" + (e.state == "stopped" ? "" : e.problem) + "\"," + b2 + two + ",\"tel\":{" + tl + "}}";
 }

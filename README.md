@@ -14,10 +14,11 @@ Open receiver for Walksnail Avatar video transmitters: watch the picture on an A
 | Adapter | RTL8812EU (USB ID 0bda:a81a) for sending and receiving. The RTL8812BU is not supported yet: it needs its own on-chip timing program |
 | VTX tested | Avatar V2 1S, Avatar V2 HD kit (single antenna) |
 | Phone tested | Poco F4 GT (arm64, Android 10 or later needed) |
-| Video | 720p60, 720p100, 1080p60, 1080p100; about 1.3 Mbit/s, or 3-4 Mbit/s with "More video data" (experimental) |
+| Video | 720p60, 720p100, 1080p60, 1080p100; about 1.3 Mbit/s; with "More video data" (experimental) 2-4 Mbit/s, or about 8 Mbit/s with two adapters on Linux |
 | Recording | what you watch, without re-encoding: MP4 in the phone's gallery, MKV on the PC |
 | VTX settings | picture size, VTX power, standby, scene, exposure, saturation, sharpness, white balance, rotation, shape, noise reduction, anti-flicker, the VTX's own recording (see below) |
 | Channels | 5735, 5770, 5805, 5839 MHz; a few extra ones behind a switch, not tested |
+| Desktop window (Linux) | picture, OSD with your own font, recording, binding, settings, receiver details over the picture |
 | Other | binding, telemetry, flight controller OSD, adapter power |
 
 **Known problem:** with "More video data" the VTX can freeze and drop out for about 8 seconds (once in a 4-minute test). In normal mode this did not happen in 4 minutes. The cause is not known.
@@ -46,17 +47,23 @@ cd AVATAR-OPENRX && ./build.sh          # ./build.sh x86_64 for the emulator
 ```
 
 ## Linux AppImage
-Download `avatar-openrx-x86_64.AppImage` from the [releases](https://github.com/Fire18Parrot/AVATAR-OPENRX/releases), make it executable and start it: a terminal menu offers watching, recording, binding, channel and power. While watching, type VTX settings into the terminal, for example `res:1080:60`; `settings` lists them. Needs `mpv` or `ffplay`, a processor from about 2013 or newer (AVX2), and Ubuntu 22.04 or anything newer. The first time, choose "USB permission" once. It keeps its own goggles ID, so bind the VTX to it, or enter the IDs that the Android app shows. Build it yourself with `appimage/build.sh`.
+Download `avatar-openrx-x86_64.AppImage` from the [releases](https://github.com/Fire18Parrot/AVATAR-OPENRX/releases), make it executable and double-click it: a window opens with the picture, start, record, binding and all settings. The first time, press "Allow use of the adapter", then plug the adapter in again, and bind your VTX.
+- **F11** or a double click: full screen. **Ctrl+R**: record. **F3**: receiver details over the picture (signal, losses, data rate, what each adapter does, what the VTX reports).
+- **OSD font**: choose a picture (PNG or BMP) or a Betaflight `.mcm` file. Pictures: 16 characters a row, 256 or 512 in all, or 256 or 512 below each other; every character 2:3, transparent or grey 7f7f7f around it.
+- **In a terminal** it starts the old menu instead; `avatar-openrx gui` opens the window from there. While watching in the terminal, type VTX settings, for example `res:1080:60`; `settings` lists them. Only this way needs `mpv` or `ffplay`.
+
+Needs a processor from about 2013 or newer (AVX2), and Ubuntu 22.04 or anything newer. It keeps its own goggles ID, so bind the VTX to it, or enter the IDs that the Android app shows. Build it yourself with `appimage/build.sh`.
 
 ### Second adapter
-Menu item 10 (or `live -2`) uses another adapter as well. It only listens, and its blocks go into the same picture, so a block that one adapter loses can come from the other. Point their antennas differently for the best effect. In our test the picture stayed at 60 pictures a second while everything from the first adapter was thrown away. More range is likely, but not measured.
+"Use a second adapter too" (menu item 10, or `live -2`) uses another adapter as well. It only listens, and its blocks go into the same picture, so a block that one adapter loses can come from the other. Point their antennas differently for the best effect. In our test the picture stayed at 60 pictures a second while everything from the first adapter was thrown away. More range is likely, but not measured.
+- **More data:** with "Ask for more video data" on, the two share the work: the VTX is called every second frame instead of every third, and each adapter catches different blocks. In our test over two minutes that gave 8 Mbit/s at mostly 50 to 60 pictures a second. The same request with one adapter gave 5 Mbit/s, about 36 pictures a second and two dropouts. The picture stops for about 5 seconds when sharing starts. While sharing, one adapter cannot replace the other; if one stops, the program goes back to the normal way by itself after some seconds.
 - Choose "USB permission" in the menu again if you used an older version: the rule now covers the second adapter.
 - Its WiFi is off while you watch. Don't use the adapter that gives you internet.
 - If the first adapter fails to start, plug the two into ports that are not next to each other.
 - Start-up time can depend on the USB port: ours took 48 seconds on one port and 1 to 4 on another of the same PC.
 
 ## Building for Linux
-Needs a C++20 compiler, CMake, pkg-config and libusb-1.0; `mpv` or `ffplay` to watch.
+Needs a C++20 compiler, CMake, pkg-config and libusb-1.0; `mpv` or `ffplay` to watch in the terminal version. With Qt 6.2 or newer (Widgets, OpenGLWidgets) and libavcodec the window is built too: `build-pc/avatar-openrx-gui --assets app/src/main/assets`.
 ```
 cmake -S pc -B build-pc && cmake --build build-pc -j
 build-pc/live -b app/src/main/assets out.hevc                       # bind, prints the VTX ID

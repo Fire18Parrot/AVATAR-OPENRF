@@ -50,3 +50,9 @@ MIT License, by way of the repository above.
   (`mt7921_sdr_ioctl.h`: BSD-3-Clause-Clear). Changed in December 2026: `fw/stream8822c.S`, `la88xx.*`, `stream88xx.h`, `stream_cu.cpp`
   (sending in step with the captures). `native/fw` holds its assembled on-chip programs.
 - [libusb](https://github.com/libusb/libusb) (submodule, unmodified): LGPL-2.1-or-later.
+
+## Only in the Linux AppImage
+
+- [Qt 6](https://www.qt.io) (Ubuntu 22.04's packages, unmodified), used under GPL-2.0. Source: `apt source qt6-base qt6-wayland` on Ubuntu 22.04.
+- [FFmpeg 7.1.1](https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz), only its HEVC decoder, built by `appimage/build.sh`: LGPL-2.1-or-later.
+- Libraries that these need, from Ubuntu 22.04; their copyright files are in `usr/share/doc/avatar-openrx` inside the AppImage.

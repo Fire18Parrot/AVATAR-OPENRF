@@ -11,8 +11,8 @@ android {
         applicationId = "com.avatardroid.app"
         minSdk = 29
         targetSdk = 35
-        versionName = "0.3.0"
-        versionCode = 300
+        versionName = "0.4.0"
+        versionCode = 400
         ndk { abiFilters += listOf((findProperty("abi") as String?) ?: "arm64-v8a") }   // -Pabi=x86_64 for the emulator
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release", "-DDEVOURER_LOG_MAX_LEVEL=INFO"); targets += "avatardroid" } }
     }

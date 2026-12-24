@@ -1,5 +1,5 @@
 #!/bin/bash
-# Starts the receiver from the AppImage: menu, or  avatar-openrx watch | bind | permission | live OPTIONS
+# Starts the receiver from the AppImage: menu, or  avatar-openrx gui | watch | bind | permission | live OPTIONS
 H=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd); L=$H/usr/bin/live; A=$H/usr/share/avatar-openrx
 C=${XDG_CONFIG_HOME:-$HOME/.config}/avatar-openrx; F=$C/settings; mkdir -p "$C"
 CHANNEL=5839 VTX="" GOGGLES="" POWER=0 MORE=0 RECORD=0 SECOND=0
@@ -9,12 +9,8 @@ while IFS='=' read -r k v; do case $k in
 save() { printf '%s\n' "CHANNEL=$CHANNEL" "VTX=$VTX" "GOGGLES=$GOGGLES" "POWER=$POWER" "MORE=$MORE" "RECORD=$RECORD" "SECOND=$SECOND" > "$F"; }
 [ -n "$GOGGLES" ] || { GOGGLES=19$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n'); save; }
 if [ "$1" = live ]; then shift; exec "$L" "$@"; fi
-if [ $# = 0 ] && [ ! -t 0 ]; then                                    # double click: needs a terminal
-  me=${APPIMAGE:-$H/AppRun}
-  for t in x-terminal-emulator konsole gnome-terminal kgx xfce4-terminal alacritty kitty foot xterm; do command -v $t >/dev/null || continue
-    case $t in gnome-terminal|kgx) exec $t -- "$me" menu;; kitty|foot) exec $t "$me" menu;; *) exec $t -e "$me" menu;; esac; done
-  exit 1
-fi
+G=$(dirname "$L")/gui
+if [ "$1" = gui ] || { [ $# = 0 ] && [ ! -t 0 ]; }; then [ "$1" = gui ] && shift; exec "$G" "$@"; fi   # double click: the window. In a terminal: the menu below.
 adapter() { for d in /sys/bus/usb/devices/*; do [ "$(cat "$d/idVendor" 2>/dev/null)$(cat "$d/idProduct" 2>/dev/null)" = 0bdaa81a ] && printf '/dev/bus/usb/%03d/%03d\n' "$(cat "$d/busnum")" "$(cat "$d/devnum")" && return; done; return 1; }
 permission() {
   echo "This adds /etc/udev/rules.d/60-avatar-openrx.rules, so that logged-in users may use the RTL8812EU (and an RTL8812CU or RTL8822CU as second adapter) without root."; read -rp "Go on? [y/N] " a; [[ $a = [yY] ]] || return 1
@@ -56,7 +52,7 @@ VTX settings, NAME:VALUE. The VTX keeps them. We cannot read its present values.
 The VTX's own recording: 9:0 start, 10:0 stop, 11:0 1 overwrite old files, 22:5 10 30 255 minutes a file, 21:0 1 stabilisation, 25:1..10 saturation, 26:1..10 sharpness
 E
 }
-case ${1:-menu} in settings) settings; exit;; watch) watch; exit;; bind) bind; exit;; permission) permission; exit;; menu) ;; *) echo "avatar-openrx [watch | bind | settings | permission | live OPTIONS]"; exit 2;; esac
+case ${1:-menu} in settings) settings; exit;; watch) watch; exit;; bind) bind; exit;; permission) permission; exit;; menu) ;; *) echo "avatar-openrx [gui | watch | bind | settings | permission | live OPTIONS]"; exit 2;; esac
 while :; do
   echo; echo "AVATAR-OPENRX   channel $CHANNEL   VTX ${VTX:-none}   our ID $GOGGLES   power $POWER of 72   more video $MORE   record $RECORD   second adapter $SECOND"
   echo " 1 watch   2 bind a VTX   3 channel   4 adapter power   5 more video data (experimental)   6 IDs   7 USB permission   8 record what you watch   9 list of VTX settings   10 second adapter   q quit"; read -rp "> " a || exit
