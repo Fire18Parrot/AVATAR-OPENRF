@@ -26,10 +26,10 @@
     <h1>Your Avatar VTX, on your phone or PC</h1>
     <p>Watch and record a Walksnail Avatar video transmitter with the goggles off. All it takes is an RTL8812EU WiFi adapter and this free, open software.</p>
     <p class="get">
-      <a class="button" href="https://github.com/Fire18Parrot/AVATAR-OPENRX/releases/download/v0.2.0/avatar-openrx-0.2.0-arm64.apk">Download for Android</a>
-      <a class="button second" href="https://github.com/Fire18Parrot/AVATAR-OPENRX/releases/download/v0.2.0/avatar-openrx-0.2.0-x86_64.AppImage">Download for Linux</a>
+      <a class="button" href="https://github.com/Fire18Parrot/AVATAR-OPENRX/releases/download/v0.3.0/avatar-openrx-0.3.0-arm64.apk">Download for Android</a>
+      <a class="button second" href="https://github.com/Fire18Parrot/AVATAR-OPENRX/releases/download/v0.3.0/avatar-openrx-0.3.0-x86_64.AppImage">Download for Linux</a>
     </p>
-    <p class="small">Version 0.2.0, experimental. <a href="https://github.com/Fire18Parrot/AVATAR-OPENRX/releases">All releases and notes</a></p>
+    <p class="small">Version 0.3.0, experimental. <a href="https://github.com/Fire18Parrot/AVATAR-OPENRX/releases">All releases and notes</a></p>
   </div>
 
   <figure class="demo">
@@ -62,7 +62,9 @@
     <h2>What you need</h2>
     <dl>
       <dt>An RTL8812EU adapter</dt>
-      <dd>USB ID 0bda:a81a. Other WiFi adapters don’t work yet.</dd>
+      <dd>USB ID 0bda:a81a. It sends and receives.</dd>
+      <dt>A second adapter, if you like</dt>
+      <dd>On Linux, an RTL8822CU (0bda:c82c) can listen as well and fill in what the first one misses. An RTL8812CU or another RTL8812EU should work too, but we haven’t tried them.</dd>
       <dt>An Avatar VTX</dt>
       <dd>Tested with the V2 1S and the V2 HD kit (single antenna).</dd>
       <dt>A phone or a PC</dt>
@@ -92,7 +94,7 @@
         <tr><th scope="row">On screen</th><td>Flight controller OSD, battery voltage, temperature, link quality</td></tr>
       </tbody>
     </table>
-    <p>Normal video is about 1.3 Mbit/s at every picture size. An experimental mode asks for 3 to 4 Mbit/s, but the VTX can drop out for about 8 seconds with it. 40 MHz channels are not supported, and range in flight has not been measured.</p>
+    <p>Normal video is about 1.3 Mbit/s at every picture size. An experimental mode gives 2 to 4 Mbit/s, but the VTX can drop out for about 8 seconds with it. 40 MHz channels are not supported, and range in flight has not been measured.</p>
   </div>
   <img src="app-settings.png" width="890" height="1080" alt="The Android app’s settings for picture size, VTX power and standby, each with a slider and a Set button" loading="lazy">
 </section>
