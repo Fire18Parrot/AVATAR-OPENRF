@@ -1,0 +1,578 @@
+package com.avatardroid.app
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.Dialog
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbDeviceConnection
+import android.hardware.usb.UsbManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import android.text.InputFilter
+import android.text.InputType
+import android.view.Gravity
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.Switch
+import android.widget.TextView
+import org.json.JSONObject
+import java.io.File
+import java.security.SecureRandom
+import java.util.UUID
+import java.util.concurrent.Executors
+
+/** One screen: the picture, a line of numbers over it, and a menu (tap the picture) with start/stop, the saved VTXs, binding and the VTX's settings. */
+class MainActivity : Activity(), SurfaceHolder.Callback {
+    private enum class Run { STOPPED, RADIO, REPLAY }
+    /** What the radio is started for: one VTX, or with [bind] any VTX in bind mode. [goggles]: the ID we call ourselves. */
+    private data class Target(val vtx: Int, val channel: Int, val bind: Boolean, val goggles: String)
+    private val ui = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadExecutor()          // the native calls that wait, in order
+    private lateinit var usb: UsbManager
+    private var conn: UsbDeviceConnection? = null                      // worker thread only
+    private var run = Run.STOPPED
+    private var note = ""                                              // what to tell the user while stopped
+    private var target: Target? = null                                 // of the running radio
+    private var asked: Target? = null                                  // waits for Android's question about the adapter
+    private var token = ""                                             // of that question: other apps can send us the broadcast, but do not know it
+    @Volatile private var session = 0                                  // counts starts and stops: what an older one still has to say is ignored
+    private var up = false                                             // the status is about this start, not the one before
+    private var visible = false
+    private val channels by lazy { Channel.parse(runCatching { Native.channels() }.getOrNull()) }
+    private var profiles = Profiles()
+    private var bindChannel = Profiles.CHANNEL
+    private val dialogs = ArrayList<Dialog>()
+    private var waiting: AlertDialog? = null; private var sure: Dialog? = null; private var step = "a"; private var answered = false; private var touched = false; private lateinit var waitText: TextView; private lateinit var waitTime: TextView; private var readyAt = 0L
+
+    private lateinit var root: FrameLayout
+    private lateinit var power: SeekBar; private lateinit var powerName: TextView; private lateinit var more: Switch; private lateinit var osd: OsdView; private lateinit var showOsd: Switch
+    private lateinit var picture: SurfaceView
+    private lateinit var cover: View
+    private lateinit var over: FrameLayout
+    private lateinit var restart: Button
+    private lateinit var vtx: Button
+    private lateinit var vtxId: TextView
+    private lateinit var channel: Button
+    private lateinit var appId: Button
+    private lateinit var numbers: TextView
+    private lateinit var warning: TextView
+    private lateinit var menu: View
+    private lateinit var state: TextView
+    private lateinit var start: Button
+    private lateinit var replay: Button
+    private lateinit var answer: TextView
+    private lateinit var details: TextView
+    private val settings = ArrayList<SettingRow>()
+    private lateinit var advice: TextView
+    private var before = 0                                             // pictures shown before this start
+    private var fitted = 1280 to 720; private var edge = 0
+    private var lastGot = 0L; private var lastLost = 0L; private var loss = 0.0
+    private var lastShown = 0; private var lastAt = 0L; private var shownFps = 0f
+
+    override fun onCreate(saved: Bundle?) {
+        super.onCreate(saved)
+        usb = getSystemService(Context.USB_SERVICE) as UsbManager
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val dir = File(filesDir, "radio").apply { mkdirs() }
+        for (n in listOf("tables.bin", "beacons.bin", "commands.bin")) assets.open(n).use { i -> File(dir, n).outputStream().use { i.copyTo(it) } }
+        val cores = Runtime.getRuntime().availableProcessors()
+        Native.create(dir.path, (cores - 2).coerceIn(2, 6), video)
+        profiles = Profiles.parse(runCatching { store().getString("profiles", null) }.getOrNull())
+        if (profiles.me == null) store().edit().putString("profiles", profiles.copy(me = Vtx.random(SecureRandom())).also { profiles = it }.toJson()).apply()
+        setContentView(build())
+        picture.holder.addCallback(this)
+        val f = IntentFilter(PERMISSION).apply { addAction(UsbManager.ACTION_USB_DEVICE_DETACHED) }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbEvents, f, RECEIVER_NOT_EXPORTED) else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(usbEvents, f)
+        ui.post(poll); ui.post(osdPoll)
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 && intent.getBooleanExtra("replay", false)) startReplay()     // for tests, debug builds only: adb shell am start ... --ez replay true
+    }
+
+    override fun onDestroy() {
+        ui.removeCallbacks(poll); ui.removeCallbacks(osdPoll); unregisterReceiver(usbEvents); dialogs.toList().forEach { it.dismiss() }
+        worker.execute { Native.stop(); conn?.close(); conn = null }
+        worker.shutdown()
+        super.onDestroy()
+    }
+
+    /** Out of sight the app must not go on sending. */
+    override fun onStop() { super.onStop(); visible = false; stopAll(if (asked != null) "" else if (run == Run.STOPPED) note else if (saving()) HALF else "Stopped while the app was in the background.") }
+    override fun onStart() { super.onStart(); visible = true }
+
+    override fun onWindowFocusChanged(has: Boolean) {
+        super.onWindowFocusChanged(has)
+        if (has && Build.VERSION.SDK_INT >= 30) window.insetsController?.apply {
+            systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE; hide(WindowInsets.Type.systemBars())
+        }
+    }
+
+    // ---- start and stop ----
+    private fun adapter(): UsbDevice? = usb.deviceList.values.firstOrNull { it.vendorId == 0x0bda && it.productId == 0xa81a }
+
+    /** Only from a tap on a start button (or Android's answer to it). */
+    private fun startRadio(t: Target) {
+        if (!visible || run != Run.STOPPED) return
+        if (channels.none { it.mhz == t.channel }) return refuse(t, "The receiver cannot use ${t.channel} MHz. Choose another channel.")
+        val d = adapter() ?: return refuse(t, "No RTL8812EU adapter found. Plug it in with a USB OTG cable.")
+        if (!usb.hasPermission(d)) {
+            asked = t; token = UUID.randomUUID().toString(); note = "Allow access to the adapter, then the link starts."
+            usb.requestPermission(d, PendingIntent.getBroadcast(this, 0, Intent(PERMISSION).setPackage(packageName).putExtra("token", token),
+                PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0))
+            return refresh()
+        }
+        launch(t) { usb.openDevice(d)?.also { conn = it }?.fileDescriptor }
+    }
+
+    private fun launch(t: Target, open: () -> Int?) {
+        begin(Run.RADIO); target = t; val n = session
+        if (t.bind) showWaiting()
+        worker.execute {
+            if (n != session) return@execute                            // stopped again before it began
+            val fd = open(); val ok = fd != null && Native.startRadio(fd, t.channel, t.vtx, t.bind, Vtx.number(t.goggles))
+            if (!ok) { conn?.close(); conn = null }
+            val error = if (ok) "" else runCatching { JSONObject(Native.status()).optString("error") }.getOrDefault("").replaceFirstChar { it.uppercase() }
+            ui.postDelayed({ if (n == session) { if (ok) { up = true; before = video.shown.get() } else fail(if (fd != null && error != "") error else if (fd == null) "Android could not open the adapter. Plug it in again." else "The receiver did not start. Try again."); refresh() } }, if (ok) 200 else 0)
+        }
+        refresh()
+    }
+
+    private fun begin(r: Run) { run = r; note = ""; asked = null; target = null; session++; up = false; readyAt = 0; step = "a"; answered = false; touched = false; cover.visibility = View.VISIBLE }
+
+    /** The start did not happen. After the bind dialog the menu's line is easily missed, so say it in a dialog. */
+    private fun refuse(t: Target, why: String) { note = why; if (t.bind) ask("Binding did not start", why).setPositiveButton("Close", null).open(); refresh() }
+
+    /** The running radio ended by itself. */
+    private fun fail(why: String) { if (target?.bind == true) bindFailed(if (saving()) "${why.trimEnd('.')}. $HALF" else why) else stopAll(why) }
+
+    private fun chosen() = profiles.now.let { Target(it.number, it.channel, false, it.goggles) }
+
+    private fun recording() = File(getExternalFilesDir(null), "replay.u64")
+
+    private fun startReplay() {
+        if (!recording().exists()) { note = "No recording: copy one to ${recording().path}"; return refresh() }
+        begin(Run.REPLAY)
+        val n = session
+        worker.execute { if (n != session) return@execute; Native.startReplay(recording().path, true); ui.postDelayed({ if (n == session) up = true }, 200) }
+        refresh()
+    }
+
+    private fun stopAll(why: String) {
+        run = Run.STOPPED; note = why; target = null; asked = null; session++; up = false
+        closeWaiting()
+        worker.execute { Native.stop(); conn?.close(); conn = null }
+        refresh()
+    }
+
+    private val usbEvents = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            if (i.action == PERMISSION) {
+                if (token.isEmpty() || i.getStringExtra("token") != token) return
+                val t = asked; asked = null; token = ""
+                if (t == null) return                                   // the app was left or something else was started meanwhile
+                if (adapter()?.let { usb.hasPermission(it) } != true) refuse(t, "Access to the adapter was refused.") else startRadio(t)
+            }
+            else if (run == Run.RADIO && adapter() == null) fail("The adapter was unplugged.")
+        }
+    }
+
+    // ---- the saved VTXs ----
+    private fun store() = getSharedPreferences("vtx", Context.MODE_PRIVATE)
+    private fun save(p: Profiles) { profiles = p; store().edit().putString("profiles", p.toJson()).apply(); refresh() }
+
+    private fun ask(title: String, message: String? = null) = AlertDialog.Builder(this).setTitle(title).setMessage(message)
+    private fun AlertDialog.Builder.open(): AlertDialog = create().also { d -> dialogs += d; d.setOnDismissListener { dialogs -= d }; d.show() }
+
+    private fun chooseVtx() {
+        ask("Choose the VTX").setSingleChoiceItems(profiles.list.map { "${it.name}\n${it.channel} MHz, ID ${it.id}" }.toTypedArray(), profiles.selected) { d, i -> d.dismiss(); save(profiles.select(i)) }
+            .setNegativeButton("Cancel", null).open()
+    }
+
+    private fun chooseChannel(now: Int, picked: (Int) -> kotlin.Unit) {
+        val group = RadioGroup(this); lateinit var d: Dialog
+        fun fill() {
+            group.removeAllViews()
+            for (c in Channel.offered(channels, profiles.extra, now)) group.addView(RadioButton(this).apply {
+                text = if (c.extra) "${c.mhz} MHz (extra)" else "${c.mhz} MHz"; textSize = 16f; minHeight = dp(48); id = c.mhz; isChecked = c.mhz == now
+                setOnClickListener { d.dismiss(); picked(c.mhz) } }, RadioGroup.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        fill()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0); addView(group)
+            addView(Switch(context).apply { text = "Extra channels"; textSize = 16f; minHeight = dp(48); setPadding(dp(4), 0, 0, 0); isChecked = profiles.extra; setOnCheckedChangeListener { _, on -> save(profiles.copy(extra = on)); fill() } }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(text(13f, SOFT).apply { setPadding(dp(4), 0, 0, 0); text = "These are restricted or shared with radar in many countries. Check your local rules." })
+        }
+        d = ask("Choose the channel").setView(ScrollView(this).apply { addView(box) }).setNegativeButton("Cancel", null).open()
+    }
+
+    /** Asks for a name in one line; [done] gets it cleaned, or null if it was left empty or the question was closed. */
+    private fun askName(title: String, message: String?, old: String, no: String?, done: (String?) -> kotlin.Unit) {
+        val field = EditText(this).apply { setText(old); setSelectAllOnFocus(true); isSingleLine = true; contentDescription = "Name of the VTX"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            filters = arrayOf(InputFilter.LengthFilter(Vtx.LONGEST)); imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(8), dp(22), 0); if (message != null) addView(text(14f, SOFT).apply { text = message }); addView(field, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)) }
+        val b = ask(title).setView(ScrollView(this).apply { addView(box) }).setPositiveButton("Save") { _, _ -> done(Vtx.name(field.text.toString())) }
+        if (no != null) b.setNegativeButton(no, null)
+        val d = b.open()
+        field.setOnEditorActionListener { _, a, _ -> if (a == EditorInfo.IME_ACTION_DONE) { d.getButton(AlertDialog.BUTTON_POSITIVE).performClick(); true } else false }
+    }
+
+    private fun rename() = askName("Rename the VTX", null, profiles.now.name, "Cancel") { if (it != null) save(profiles.rename(it)) }
+
+    private fun delete() {
+        val v = profiles.now
+        when {
+            profiles.list.size < 2 -> ask("Delete the VTX", "This is the only saved VTX, so it stays. Bind another one first.").setPositiveButton("Close", null).open()
+            run == Run.RADIO -> ask("Delete the VTX", "Press Stop first.").setPositiveButton("Close", null).open()
+            else -> ask("Delete ${v.name}?", "To use it again you have to bind it again. The VTX itself is not changed.").setPositiveButton("Delete") { _, _ -> if (profiles.now == v) save(profiles.delete()) }.setNegativeButton("Cancel", null).open()
+        }
+    }
+
+    // ---- the app's own ID ----
+    private fun chooseAppId() {
+        ask("App ID ${profiles.me}", "VTXs you bind from now on will answer this ID. The saved ones keep the ID they were bound with, so a change does not affect them.\n\nTo use a VTX with your goggles as well, enter the ID of the goggles here and then bind it.")
+            .setPositiveButton("New random ID") { _, _ -> save(profiles.copy(me = Vtx.random(SecureRandom()))) }.setNeutralButton("Enter an ID") { _, _ -> enterAppId() }.setNegativeButton("Close", null).open()
+    }
+
+    private fun enterAppId() {
+        val field = EditText(this).apply { setText(profiles.me); setSelectAllOnFocus(true); isSingleLine = true; contentDescription = "App ID, 8 hex digits"; typeface = Typeface.MONOSPACE
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            filters = arrayOf(InputFilter.LengthFilter(8)); imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(8), dp(22), 0); addView(text(14f, SOFT).apply { text = "8 digits, 0-9 and a-f. IDs of real goggles normally start with 19." }); addView(field, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)) }
+        val d = ask("Enter an ID").setView(ScrollView(this).apply { addView(box) }).setPositiveButton("Save", null).setNegativeButton("Cancel", null).open()
+        d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { val id = Vtx.id(field.text.toString()); if (id == null) field.error = "Not a usable ID" else { save(profiles.copy(me = id)); d.dismiss() } }   // stays open until it is right
+        field.setOnEditorActionListener { _, a, _ -> if (a == EditorInfo.IME_ACTION_DONE) { d.getButton(AlertDialog.BUTTON_POSITIVE).performClick(); true } else false }
+    }
+
+    // ---- binding ----
+    private fun askBind() {
+        bindChannel = profiles.now.channel
+        val pick = button("", SLATE) {}
+        fun say() { pick.text = "Channel: $bindChannel MHz  \u25BE"; pick.contentDescription = "Channel $bindChannel megahertz, change" }
+        say(); pick.setOnClickListener { chooseChannel(bindChannel) { bindChannel = it; say() } }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(8), dp(24), dp(4))
+            fun add(v: View, top: Int) = addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(top) })
+            add(text(13f, AMBER).apply { text = "The VTX remembers one ID. After binding it answers this app (ID ${profiles.me}) and no longer the goggles, until you bind it to them again." }, 0)
+            add(text(15f).apply { text = "1. VTX on, with antenna and fan. Goggles off." }, 8)
+            add(text(15f).apply { text = "2. Choose the channel." }, 8); add(pick, 6)
+            add(text(15f).apply { text = "3. Press Start here and wait about 40 seconds." }, 8)
+            add(text(15f).apply { text = "4. When the app says so, press the bind button on the VTX." }, 8)
+            if (run != Run.STOPPED) add(text(13f, SOFT).apply { text = "Start stops what is running now." }, 6)
+        }
+        ask("Bind new VTX").setView(ScrollView(this).apply { addView(box) }).setPositiveButton("Start") { _, _ -> startBind() }.setNegativeButton("Cancel", null).open()
+    }
+
+    private fun closeWaiting() { sure?.dismiss(); sure = null; waiting?.dismiss(); waiting = null }
+
+    private fun startBind() { if (run != Run.STOPPED) stopAll(""); startRadio(Target(-1, bindChannel, true, profiles.me ?: Vtx.OLD)) }
+
+    private fun showWaiting() {
+        waitText = text(16f).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }; waitTime = text(26f).apply { typeface = Typeface.DEFAULT_BOLD }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(10), dp(24), dp(4)); addView(waitText); addView(waitTime) }
+        waiting = ask("Bind new VTX, $bindChannel MHz").setView(ScrollView(this).apply { addView(box) }).setCancelable(false).setNegativeButton("Cancel", null).open()
+            .also { it.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener { cancelBind() } }        // this one does not close the dialog by itself
+    }
+
+    /** From step c on the VTX has taken our ID but may not have saved it yet. */
+    private fun saving() = target?.bind == true && touched
+
+    private fun cancelBind() {
+        if (!saving()) return stopAll("Binding was cancelled.")
+        sure = ask("Cancel now?", "The VTX is just changing its pairing. If you cancel or switch it off now, you may have to bind it again.")
+            .setPositiveButton("Go on binding", null).setNegativeButton("Cancel binding") { _, _ -> if (target?.bind == true) stopAll(HALF) }.open()
+    }
+
+    private fun watchBind(s: JSONObject, st: String) {
+        when (s.optString("bind")) {
+            "found" -> return found(Vtx.id(s.optString("found")))
+            "failed", "partial" -> return bindFailed(when (s.optString("bind_note")) {
+                "no_reply" -> "No VTX answered."
+                "two_vtx" -> "Two VTXs answered. Switch the other one off."
+                else -> if (!answered && s.optString("bind_note") != "lost" && s.optString("bind_step") <= "a") "No VTX answered." else UNFINISHED
+            })
+        }
+        val now = SystemClock.elapsedRealtime(); val at = s.optString("bind_step").ifEmpty { "a" }
+        if (up && st == "linking" && (readyAt == 0L || (at != "a" && !answered))) readyAt = now      // of the button, then of the pairing, which may go back to a
+        step = at; if (at != "a") answered = true; if (at >= "c") touched = true; val button = !answered
+        val left = if (readyAt == 0L) BIND else (if (button) BIND else PAIRING) - (now - readyAt)
+        if (left < -10_000) return bindFailed(if (button) "No VTX answered." else UNFINISHED)   // the receiver normally ends it itself
+        val t = when {
+            readyAt == 0L -> "Starting the adapter, about 35 seconds. Do not press the button on the VTX yet."
+            button -> "Now press the bind button on the VTX."
+            step == "a" -> "The VTX went quiet, calling it again. Leave it on and stay in the app."
+            step <= "c" -> "The VTX has answered. Leave it on and stay in the app."
+            else -> "The VTX is saving the pairing. Leave it on and stay in the app until this is done."
+        }
+        if (waitText.text.toString() != t) waitText.text = t
+        waitTime.visibility = if (readyAt == 0L || !button) View.GONE else View.VISIBLE
+        val sec = (left.coerceAtLeast(0) + 999) / 1000; waitTime.text = "$sec s"; waitTime.contentDescription = "$sec seconds left"
+    }
+
+    /** The radio goes on with this VTX. An ID the goggles would not take is saved only if the user says so. */
+    private fun found(id: String?) {
+        if (id == null) return bindFailed("A VTX answered, but its ID could not be read.")
+        val ch = target?.channel ?: return
+        val g = target?.goggles ?: return
+        closeWaiting(); target = Target(Vtx.number(id), ch, false, g)
+        if (Vtx.usual(id)) return keep(id, ch, g)
+        ask("Unusual VTX ID", "The ID is $id. Avatar VTX IDs normally start with 19 or 1d, so it may have been read wrongly. Save it?").setCancelable(false)
+            .setPositiveButton("Save anyway") { _, _ -> keep(id, ch, g) }.setNegativeButton("Do not save") { _, _ -> stopAll("The VTX was not saved.") }.open()
+    }
+
+    /** Saved at once, under a made-up name, so that it is not lost if the question for the name is closed. */
+    private fun keep(id: String, ch: Int, g: String) {
+        val old = profiles.list.firstOrNull { it.id == id }
+        if (old != null) {
+            save(profiles.paired(id, g))                                // it answers only this ID from now on
+            ask("VTX already saved", "This VTX is already saved as \"${old.name}\" (ID $id). Select it, on $ch MHz?").setCancelable(false)
+                .setPositiveButton("Select it") { _, _ -> save(profiles.bound(id, ch, g)) }.setNegativeButton("Stop") { _, _ -> stopAll("") }.open(); return
+        }
+        save(profiles.bound(id, ch, g))
+        askName("VTX bound", "ID $id, $ch MHz. Give it a name.", profiles.now.name, null) { n -> val i = profiles.list.indexOfFirst { it.id == id }; if (n != null && i >= 0) save(profiles.select(i).rename(n)) }
+    }
+
+    private fun bindFailed(why: String) {
+        stopAll("Binding did not work.")
+        ask("Binding did not work", "${why.trimEnd('.')}.\n\nWhat to try:\n\u2022 VTX on, with antenna, close to the adapter.\n\u2022 All goggles off.\n\u2022 Press the bind button only when the app says so.\n\u2022 Another channel.\n\u2022 Switch the VTX off and on, unplug the adapter and plug it in again.")
+            .setPositiveButton("Try again") { _, _ -> startBind() }.setNegativeButton("Close", null).open()
+    }
+
+    // ---- the numbers, twice a second ----
+    private val poll = object : Runnable { override fun run() { refresh(); ui.postDelayed(this, 500) } }
+
+    private var osdOld = false; private var osdCount = 0; private var osdAt = 0L       // no OSD data for 3 s while on the radio: hide it, old values mislead
+    private val osdPoll = object : Runnable { override fun run() { if (run != Run.STOPPED) osd.update(); osd.visibility = if (run != Run.STOPPED && showOsd.isChecked && !osdOld) View.VISIBLE else View.GONE; ui.postDelayed(this, 40) } }
+
+    private fun refresh() {
+        val s = runCatching { JSONObject(Native.status()) }.getOrNull() ?: return; val st = s.optString("state"); val tel = s.optJSONObject("tel")?.takeIf { it.length() > 0 }
+        val now = System.currentTimeMillis(); val n = video.shown.get()
+        if (now - lastAt > 950) { shownFps = if (lastAt == 0L) 0f else (n - lastShown) * 1000f / (now - lastAt); lastAt = now; lastShown = n
+            val got = s.optLong("got"); val lost = s.optLong("lost"); val g = got - lastGot; val l = lost - lastLost        // of the last second
+            loss = if (g >= 0 && l >= 0 && g + l > 0) 100.0 * l / (g + l) else 0.0; lastGot = got; lastLost = lost }
+        if (up && run != Run.STOPPED && st == "error") return fail(s.optString("error").replaceFirstChar { it.uppercase() })
+        if (up && target?.bind == true) { val at = session; watchBind(s, st); if (at != session || target?.bind != true) return } else if (target?.bind == true) watchBind(JSONObject(), "")
+        if (video.size != fitted) { fitted = video.size; fit() }
+        cover.visibility = if (run != Run.STOPPED && (!up || n == before)) View.VISIBLE else View.GONE       // not the last picture of another VTX
+        val oc = s.optInt("osd_frames"); val nowMs = android.os.SystemClock.elapsedRealtime(); if (oc != osdCount) { osdCount = oc; osdAt = nowMs }; osdOld = run != Run.REPLAY && nowMs - osdAt > 3000
+        val link = s.optBoolean("link"); val mbit = s.optDouble("mbit"); val age = s.optLong("tel_age", -1)
+        numbers.visibility = if (run == Run.STOPPED || (showOsd.isChecked && osd.busy && !osdOld && cover.visibility != View.VISIBLE && menu.visibility != View.VISIBLE)) View.GONE else View.VISIBLE   // it would cover the OSD's lowest row
+        numbers.text = buildString {
+            if (run == Run.REPLAY) append("REPLAY   ")
+            append("%.0f fps   %.1f Mbit/s   lost %.1f %%".format(shownFps, mbit, loss))
+            if (tel != null) append("   VTX %.1f V   %.0f °C".format(tel.optDouble("volt"), tel.optDouble("temp")))
+            if (tel != null && age > 5000) append(" (${age / 1000} s ago)")
+        }
+        val hot = tel != null && age in 0..10000 && tel.optDouble("temp") >= HOT
+        val problem = if (up && !s.isNull("problem")) s.optString("problem") else ""
+        val name = if (target?.bind == true) "a new VTX" else profiles.nameOf("%08x".format(target?.vtx ?: 0))
+        val warn = when {
+            run == Run.STOPPED -> ""
+            hot -> "VTX HOT: %.0f °C. Check its fan or switch it off.".format(tel!!.optDouble("temp"))
+            run != Run.STOPPED && problem.isNotEmpty() && problem != "no_signal" -> PROBLEMS[problem] ?: "The VTX is received, but its signal cannot be decoded."
+            run == Run.RADIO && link && mbit < 0.05 && s.optLong("captures") > 0 && s.optInt("sent") > 1200 && s.optLong("pictures") == 0L -> "Linked, but the VTX sends no picture. Switch the VTX off and on."
+            run == Run.RADIO && target?.bind != true && !link && s.optInt("sent") > 600 -> "No signal from $name on ${target?.channel} MHz, trying again."
+            run == Run.RADIO && s.optLong("dropped") > 200 && s.optInt("cost_us") > 0 && s.optInt("cost_us") * 190.0 / 1e6 > s.optInt("threads") -> "This phone is too slow for the full link."
+            else -> ""
+        }
+        warning.text = warn; warning.visibility = if (warn.isEmpty()) View.GONE else View.VISIBLE
+        state.text = when {
+            run == Run.REPLAY -> "Playing a recording"
+            run == Run.RADIO && link -> "Linked to $name"
+            run == Run.RADIO && st == "linking" -> "Calling $name"
+            run == Run.RADIO -> "Starting the adapter, about 35 s"
+            note.isNotEmpty() -> note
+            else -> "Ready"
+        }
+        advice.visibility = if (run == Run.STOPPED) View.VISIBLE else View.GONE
+        (over.layoutParams as FrameLayout.LayoutParams).let { val m = if (menu.visibility == View.VISIBLE) dp(MENU) + edge else 0; if (it.rightMargin != m) { it.rightMargin = m; over.layoutParams = it } }
+        val v = profiles.now; val t = target
+        advice.text = "Before you start: goggles off, VTX with antenna and fan. The app sends near ${v.channel} MHz${if (power.progress == 0) ", at the adapter's lowest power" else ", ${power.progress * 2} dB above the adapter's lowest power"}. Starting takes about 40 seconds."
+        vtx.text = "VTX: ${v.name}  \u25BE"; vtx.contentDescription = "VTX ${v.name}, change"; vtxId.text = "ID ${v.id}, bound to ${v.goggles}"; appId.text = "App ID: ${profiles.me}  \u25BE"; appId.contentDescription = "App ID ${profiles.me}, change"
+        channel.text = "Channel: ${v.channel} MHz  \u25BE"; channel.contentDescription = "Channel ${v.channel} megahertz, change"
+        restart.visibility = if (run == Run.RADIO && t != null && !t.bind && t != chosen() && dialogs.isEmpty()) View.VISIBLE else View.GONE
+        restart.text = "Restart with ${v.name}, ${v.channel} MHz"
+        start.text = if (run == Run.STOPPED) "Start" else "Stop"
+        replay.visibility = if (run == Run.STOPPED && recording().exists()) View.VISIBLE else View.GONE
+        val can = run == Run.RADIO && link && s.optString("cmd_state") != "sending"
+        settings.forEach { it.enable(can) }
+        answer.text = when (s.optString("cmd_state")) {
+            "sending" -> "Sending ${label(s.optString("cmd"))}"
+            "done" -> "The VTX took ${label(s.optString("cmd"))}"
+            "failed" -> "No answer from the VTX to ${label(s.optString("cmd"))}. Try again."
+            else -> if (can) "The VTX keeps these after it is switched off." else "Available while linked."
+        }
+        details.text = buildString {
+            append("blocks/s ${s.optInt("blocks")} of ${s.optInt("captures")} captures, dropped ${s.optLong("dropped")}\n")
+            append("signal ${s.optInt("level")}, gain ${s.optInt("gain")}, error %.1f dB\n".format(s.optDouble("evm")))
+            append("processing ${"%.1f".format(s.optInt("cost_us") / 1000.0)} ms a capture on ${s.optInt("threads")} threads\n")
+            append("packets sent ${s.optInt("sent")}, slots missed ${s.optInt("missed")}, longest wait ${s.optInt("stall_us") / 1000} ms, links again ${s.optInt("relinks")}\n")
+            if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, s.toString())
+            append("OSD frames ${s.optInt("osd_frames")}, bad ${s.optInt("osd_bad")}\n")
+            append("adapter power ${s.optInt("power")} of ${s.optInt("power_max")} (0.25 dB each)\n")
+            append("decoder ${video.decoder.ifEmpty { "none yet" }}, restarts ${video.restarts.get()}\n")
+            append("picture ${video.size.first}x${video.size.second}, ${if (run == Run.RADIO) "channel ${s.optInt("channel")}, VTX ${s.optString("vtx")}" else "no radio"}")
+            if (tel != null) append("\nVTX SNR ${tel.optDouble("snr")}, errors ${tel.optInt("err")}, ${if (tel.optInt("standby") == 1) "standby" else "full power"}, ${if (tel.optInt("armed") == 1) "armed" else "disarmed"}")
+        }
+    }
+
+    private fun label(c: String): String {
+        val r = settings.firstOrNull { it.command == c.substringBefore(':') } ?: return "the test"
+        return "${r.title.lowercase()} ${r.show(c.substringAfter(':').toIntOrNull() ?: 0)}"
+    }
+
+    // ---- the screen ----
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun text(size: Float, colour: Int = Color.WHITE) = TextView(this).apply { textSize = size; setTextColor(colour) }
+
+    private fun build(): View {
+        root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK); defaultFocusHighlightEnabled = false }
+        picture = SurfaceView(this)
+        root.addView(picture, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER))
+        root.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob -> if (r - l != or - ol || b - t != ob - ot) root.post { fit() } }
+        osd = OsdView(this); root.addView(osd, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER))
+        cover = View(this).apply { setBackgroundColor(Color.BLACK); visibility = View.GONE }
+        root.addView(cover, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        over = FrameLayout(this)                                       // beside the menu, not under it
+        root.addView(over, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        numbers = text(13f).apply { typeface = Typeface.MONOSPACE; setPadding(dp(10), dp(5), dp(10), dp(5)); setBackgroundColor(0x99000000.toInt()) }
+        over.addView(numbers, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(8) })
+        warning = text(17f).apply { setPadding(dp(16), dp(8), dp(16), dp(8)); setBackgroundColor(0xEEB3261E.toInt()); visibility = View.GONE }
+        over.addView(warning, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(12) })
+        menu = panel()
+        root.addView(menu, FrameLayout.LayoutParams(dp(MENU), MATCH_PARENT, Gravity.END))
+        root.setOnApplyWindowInsetsListener { _, i ->                  // keep the menu clear of the camera hole
+            edge = i.displayCutout?.safeInsetRight ?: 0; menu.setPadding(0, 0, edge, 0); menu.layoutParams = menu.layoutParams.apply { width = dp(MENU) + edge }; over.setPadding(i.displayCutout?.safeInsetLeft ?: 0, 0, 0, 0); refresh(); i }
+        root.contentDescription = "Picture. Tap to show or hide the menu."
+        root.setOnClickListener { menu.visibility = if (menu.visibility == View.VISIBLE) View.GONE else View.VISIBLE; refresh() }
+        return root
+    }
+
+    /** The stream's shape, as large as fits. */
+    private fun fit() {
+        val w = root.width; val h = root.height; val (a, b) = fitted; val lp = picture.layoutParams; if (w == 0 || h == 0) return
+        if (w * b > h * a) { lp.height = h; lp.width = h * a / b } else { lp.width = w; lp.height = w * b / a }
+        picture.layoutParams = lp; osd.layoutParams = osd.layoutParams.also { it.width = lp.width; it.height = lp.height }
+    }
+
+    /** Steps of 2 dB above the adapter's lowest power; the engine stops at the adapter's calibrated level. */
+    private fun setPower(p: Int) { store().edit().putInt("power", p).apply(); Native.power(p * 8); powerName.text = if (p == 0) "Adapter power  lowest" else "Adapter power  +${p * 2} dB" }
+
+    private fun button(t: String, colour: Int, click: () -> kotlin.Unit) = Button(this).apply {
+        text = t; isAllCaps = false; textSize = 16f; setTextColor(Color.WHITE); stateListAnimator = null
+        background = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setColor(colour) }; setOnClickListener { click() }
+    }
+
+    private fun panel(): View {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(16), dp(18), dp(16)) }
+        fun add(v: View, top: Int) = box.addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(top) })
+        state = text(18f).apply { typeface = Typeface.DEFAULT_BOLD }; add(state, 0)
+        advice = text(13f, SOFT); add(advice, 6)
+        start = button("Start", 0xFF1E8A7C.toInt()) { if (run == Run.STOPPED) startRadio(chosen()) else stopAll("") }; add(start, 12)
+        restart = button("", 0xFF1E8A7C.toInt()) { stopAll(""); startRadio(chosen()) }; add(restart, 8)
+        replay = button("Play the recording", SLATE) { startReplay() }; add(replay, 8)
+        vtx = button("", SLATE) { chooseVtx() }; add(vtx, 18)
+        vtxId = text(12f, SOFT).apply { setPadding(dp(4), 0, 0, 0) }; add(vtxId, 4)
+        channel = button("", SLATE) { chooseChannel(profiles.now.channel) { save(profiles.channel(it)) } }; add(channel, 8)
+        add(LinearLayout(this).apply {
+            addView(button("Rename", SLATE) { rename() }.apply { contentDescription = "Rename this VTX" }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(button("Delete", SLATE) { delete() }.apply { contentDescription = "Delete this VTX" }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { leftMargin = dp(8) })
+        }, 8)
+        add(button("Bind new VTX", SLATE) { askBind() }, 8)
+        appId = button("", SLATE) { chooseAppId() }; add(appId, 8)
+        add(text(16f).apply { text = "Link"; typeface = Typeface.DEFAULT_BOLD }, 18)
+        powerName = text(14f); add(powerName, 8)
+        power = SeekBar(this).apply { max = POWER_STEPS; progress = store().getInt("power", 0).coerceIn(0, POWER_STEPS); contentDescription = "Adapter power"
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(b: SeekBar, p: Int, user: Boolean) { if (user) setPower(p) }
+                override fun onStartTrackingTouch(b: SeekBar) {}
+                override fun onStopTrackingTouch(b: SeekBar) {}
+            }) }; add(power, 0)
+        add(text(12f, SOFT).apply { text = "More power helps the VTX hear the app from further away. It does not improve the picture. Use only what your local rules allow." }, 0)
+        more = Switch(this).apply { text = "More video data (3-4 Mbit/s, may drop out)"; setTextColor(Color.WHITE); isChecked = store().getBoolean("more", false); setOnCheckedChangeListener { _, on -> store().edit().putBoolean("more", on).apply(); Native.quality(on) } }; add(more, 10)
+        add(text(12f, SOFT).apply { text = "Experimental: a sharper picture with fewer frames a second. If the picture does not come back after a break, switch the VTX off and on." }, 0)
+        setPower(power.progress); Native.quality(more.isChecked)
+        showOsd = Switch(this).apply { text = "Flight controller OSD"; setTextColor(Color.WHITE); isChecked = store().getBoolean("osd", true); setOnCheckedChangeListener { _, on -> store().edit().putBoolean("osd", on).apply() } }; add(showOsd, 14)
+        add(text(16f).apply { text = "VTX settings"; typeface = Typeface.DEFAULT_BOLD }, 18)
+        for ((t, c, v) in listOf(Triple("Exposure", "2", listOf(-10, -7, -3, 0, 3, 7, 10)), Triple("Saturation", "3", (1..10).toList()), Triple("Sharpness", "4", (1..10).toList()), Triple("White balance", "5", listOf(0, 3000, 4000, 5000, 5600, 6500, 7500)), Triple("Anti-flicker", "31", listOf(0, 1)))) {
+            val r = SettingRow(t, c, v); settings += r; add(r.view, 8)
+        }
+        answer = text(13f, SOFT); add(answer, 8)
+        add(text(16f).apply { text = "Details"; typeface = Typeface.DEFAULT_BOLD }, 18)
+        details = text(12f, SOFT); add(details, 4)
+        return ScrollView(this).apply { setBackgroundColor(0xE610202B.toInt()); isClickable = true; defaultFocusHighlightEnabled = false; addView(box) }
+    }
+
+    /** A setting of the VTX: a slider and a button that sends it. What the VTX has now cannot be read, so it starts at the factory's value. */
+    private inner class SettingRow(val title: String, val command: String, private val values: List<Int>) {
+        private val name = text(14f); private val bar = SeekBar(this@MainActivity); private val send = button("Set", SLATE) { if (!Native.command("$command:${values[bar.progress]}")) answer.text = "Not sent: the link is busy."; refresh() }
+        val view = LinearLayout(this@MainActivity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; addView(name); addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, dp(36))) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(send, LinearLayout.LayoutParams(dp(64), dp(44)))
+        }
+        init {
+            bar.max = values.size - 1; bar.progress = when (command) { "2" -> 3; "3", "4" -> 4; else -> 0 }; bar.contentDescription = title; say()
+            bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(b: SeekBar, p: Int, user: Boolean) = say()
+                override fun onStartTrackingTouch(b: SeekBar) {}
+                override fun onStopTrackingTouch(b: SeekBar) {}
+            })
+        }
+        fun show(v: Int) = when (command) { "2" -> "%+.1f EV".format(v / 10f); "5" -> if (v == 0) "automatic" else "$v K"; "31" -> if (v == 0) "off" else "on"; else -> "$v" }
+        private fun say() { name.text = "$title  ${show(values[bar.progress])}" }
+        fun enable(on: Boolean) { send.isEnabled = on; send.alpha = if (on) 1f else .4f }
+    }
+
+    // ---- the picture's surface ----
+    override fun surfaceCreated(h: SurfaceHolder) = video.attach(h.surface)
+    override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, hh: Int) {}
+    override fun surfaceDestroyed(h: SurfaceHolder) = video.detach()
+
+    companion object {
+        private const val PERMISSION = "com.avatardroid.app.USB_PERMISSION"
+        private const val MENU = 340                                    // dp
+        private const val TAG = "AvatarStat"
+        private const val HOT = 80.0
+        private const val POWER_STEPS = 9                               // of 2 dB: up to 18 dB, the calibrated level of the adapter this was made with
+        private const val BIND = 60_000L                                // ms for the button on the VTX
+        private const val PAIRING = 120_000L                            // ms for the steps after it
+        private const val HALF = "Binding was interrupted. If the VTX no longer links, bind it again."
+        private const val UNFINISHED = "The VTX answered, but the pairing did not finish. Leave it on and close to the adapter."
+        private const val SLATE = 0xFF33434E.toInt(); private const val SOFT = 0xFFB8C4CC.toInt(); private const val AMBER = 0xFFFFC46B.toInt()
+        /** Codes of the status field "problem": a signal is there, but no picture can be made of it. */
+        private val PROBLEMS = mapOf(
+            "no_sync" to "There is a signal, but not one the app knows. Another device may be sending on this channel.",
+            "modulation" to "The VTX is received, but it does not send to us. Switch it off and on, or bind it again.",
+            "no_decode" to "The VTX is received, but too weakly or with interference.",
+            "bandwidth_40" to "The VTX sends 40 MHz wide. The app can only read 20 MHz.",
+            "bandwidth_10" to "The VTX sends 10 MHz wide. The app can only read 20 MHz.",
+            "no_video" to "Linked, but the VTX sends no picture. Switch the VTX off and on.")
+        private val video = VideoOut()                                  // one per process, as the native receiver is
+    }
+}

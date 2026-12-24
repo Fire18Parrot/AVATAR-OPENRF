@@ -1,0 +1,56 @@
+# AVATAR-OPENRX
+
+Open receiver for Walksnail Avatar video transmitters: watch the picture on an Android phone or a Linux PC, with the goggles off, using an RTL8812EU WiFi adapter.
+
+> [!WARNING]
+> **This software transmits.** The VTX only sends video while it hears "goggles", so the adapter imitates them, from Start until Stop, around the chosen channel. It is experimental and comes without any warranty. Check that you may transmit on these frequencies where you are, use it only with your own VTX, and always run the VTX with its antenna and a fan. Do not rely on it for flying.
+
+## What works
+| | |
+|---|---|
+| Adapter | RTL8812EU only (USB ID 0bda:a81a). The RTL8812BU is not supported yet: it needs its own on-chip timing program |
+| VTX tested | Avatar V2 1S, Avatar V2 HD kit (single antenna) |
+| Phone tested | Poco F4 GT (arm64, Android 10 or later needed) |
+| Video | 720p60, 720p100; about 1.3 Mbit/s, or 3-4 Mbit/s with "More video data" (experimental) |
+| Channels | 5735, 5770, 5805, 5839 MHz; a few extra ones behind a switch, not tested |
+| Other | binding, telemetry, flight controller OSD, white balance, sharpness, exposure, saturation, adapter power |
+
+**Known problem:** with "More video data" the VTX can freeze and drop out for about 8 seconds (once in a 4-minute test). In normal mode this did not happen in 4 minutes. The cause is not known.
+
+Not working or not known: 1080p, 40 MHz channels, VTX power control, recording, flight range.
+
+## Android app
+1. Connect the adapter by USB OTG and allow access to it.
+2. First time: put the VTX in bind mode with its button and tap **Bind new VTX**. A VTX remembers one pair of goggles, so afterwards your real goggles must be bound again before they can use it.
+3. Tap **Start** and wait about 40 seconds. Tap the picture for the menu.
+
+The app makes its own random goggles ID on its first start. Adapter power starts at the lowest level; raise it for range.
+
+Build (JDK 17, Android SDK 35, NDK 28.2.13676358, CMake 3.31.6, Gradle 8.13):
+```
+git clone --recursive https://github.com/Fire18Parrot/AVATAR-OPENRX
+cd AVATAR-OPENRX && ./build.sh          # ./build.sh x86_64 for the emulator
+```
+
+## Linux PC
+Needs a C++20 compiler, CMake, pkg-config and libusb-1.0; `mpv` or `ffplay` to watch.
+```
+cmake -S pc -B build-pc && cmake --build build-pc -j
+build-pc/live -b app/src/main/assets out.hevc                       # bind, prints the VTX ID
+build-pc/live -v VTX_ID app/src/main/assets - | mpv --profile=low-latency --demuxer=lavf --demuxer-lavf-format=hevc -
+```
+You need write access to the USB device. The other options are at the top of `native/tools/live.cpp`.
+
+## How it works
+- The VTX expects a beacon from the goggles every 7.163 ms. Each beacon is an ordinary 40 MHz WiFi packet whose data is calculated so that its waveform contains the beacon (`native/avatar/beacongen.cpp`).
+- Between beacons the adapter captures raw samples in time with the VTX, using programs loaded into its chip (`native/fw`, sources in `third_party/wifi-sdr`).
+- `native/avatar/decoder.h` turns the samples into data: OFDM with 2048 carriers, QPSK, 16QAM or 64QAM, rate 1/2 LDPC. `hevc_fill.h` and `engine.cpp` make HEVC pictures from it.
+- The beacon also asks for a modulation. Normal mode asks for QPSK. With noise added to recordings, it could still be read at a signal about 15 dB weaker than 64QAM needs. This is a calculation, not a flight test.
+
+## Thanks
+A big thank you to [MH1412](https://github.com/mh1412): the video decoder builds on their Artosyn reverse engineering, and they kindly agreed to it being published here.[^mh1412] Thanks also to the authors of [devourer](https://github.com/snokvist/devourer) and [wifi-sdr](https://github.com/snokvist/wifi-sdr), which make the adapter usable as a radio.
+
+## Licence
+GPL-2.0-only, see [LICENSE](LICENSE). Exceptions and other people's parts: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Not connected with Caddx, Walksnail or Artosyn; the names are used only to say what this works with.
+
+[^mh1412]: Uses material from [Artosyn-Reverse-Engineering](https://github.com/mh1412/Artosyn-Reverse-Engineering) by MH1412, with permission: pilots, carrier scrambling, bit order and data scrambler. Details in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

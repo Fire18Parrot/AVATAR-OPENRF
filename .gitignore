@@ -1,0 +1,10 @@
+build/
+build-pc/
+.gradle/
+.kotlin/
+.cxx/
+local.properties
+*.apk
+*.hevc
+*.u64
+__pycache__/

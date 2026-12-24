@@ -1,0 +1,52 @@
+# Third-party parts
+
+## OSD font
+
+`app/src/main/assets/osd/BTFL_000.bmp`, the Betaflight OSD font of the HDZero goggles, from
+[hdzero-goggle](https://github.com/hd-zero/hdzero-goggle) (`mkapp/app/resource/OSD/FC/BTFL_000.bmp`), unmodified, by
+way of [kepyur](https://github.com/gilankpam/kepyur).
+
+```
+MIT License
+
+Copyright (c) 2022 The HDZero Goggle Project
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Artosyn-Reverse-Engineering (MH1412)
+
+`app/src/main/assets/tables.bin`, and the pilot, scrambler and bit-order constants in `native/avatar/decoder.h` and
+`native/avatar/reply.h`, come from or build on
+[Artosyn-Reverse-Engineering](https://github.com/mh1412/Artosyn-Reverse-Engineering) by MH1412 (revision fdc98c3),
+used with the author's permission. That repository has no general licence, and its own notice says that the AR8030 tables
+were supplied by independent research without a separate redistribution licence.
+
+## LDPC graph
+
+The rate-1/2 WiMAX parity graph (in `tables.bin` and `reply.h`) is from `wimax_ldpc_lib` by William Myers, copyright 2018,
+MIT License, by way of the repository above.
+
+## devourer, wifi-sdr, libusb
+
+- [devourer](https://github.com/snokvist/devourer) (submodule, unmodified): GPL-2.0.
+- [wifi-sdr](https://github.com/snokvist/wifi-sdr), revision 4b9149f: `third_party/wifi-sdr/src`, GPL-2.0-only by the headers of its files
+  (`mt7921_sdr_ioctl.h`: BSD-3-Clause-Clear). Changed in December 2026: `fw/stream8822c.S`, `la88xx.*`, `stream88xx.h`, `stream_cu.cpp`
+  (sending in step with the captures). `native/fw` holds its assembled on-chip programs.
+- [libusb](https://github.com/libusb/libusb) (submodule, unmodified): LGPL-2.1-or-later.
