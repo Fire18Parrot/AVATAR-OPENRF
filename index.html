@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AVATAR-OPENRX: watch your Avatar VTX without the goggles</title>
+<meta name="description" content="Open receiver for Walksnail Avatar video transmitters. Watch and record on an Android phone or a Linux PC with an RTL8812EU WiFi adapter.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/anybody.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <a class="name" href="#start"><img src="icon.svg" alt="" width="32" height="32">AVATAR-OPENRX</a>
+  <nav aria-label="Page">
+    <a href="#need">What you need</a>
+    <a href="#settings">VTX settings</a>
+    <a href="#how">How it works</a>
+    <a href="https://github.com/Fire18Parrot/AVATAR-OPENRX">Source code</a>
+  </nav>
+</header>
+
+<main>
+<section class="hero" id="start">
+  <div class="intro">
+    <h1>Your Avatar VTX, on your phone or PC</h1>
+    <p>Watch and record a Walksnail Avatar video transmitter with the goggles off. All it takes is an RTL8812EU WiFi adapter and this free, open software.</p>
+    <p class="get">
+      <a class="button" href="https://github.com/Fire18Parrot/AVATAR-OPENRX/releases/download/v0.2.0/avatar-openrx-0.2.0-arm64.apk">Download for Android</a>
+      <a class="button second" href="https://github.com/Fire18Parrot/AVATAR-OPENRX/releases/download/v0.2.0/avatar-openrx-0.2.0-x86_64.AppImage">Download for Linux</a>
+    </p>
+    <p class="small">Version 0.2.0, experimental. <a href="https://github.com/Fire18Parrot/AVATAR-OPENRX/releases">All releases and notes</a></p>
+  </div>
+
+  <figure class="demo">
+    <div class="screens">
+      <canvas id="view" width="960" height="540" role="img" aria-label="Drawn view from a drone, which breaks up when the signal is too weak"></canvas>
+      <canvas id="dots" width="360" height="360" role="img" aria-label="The received signal points, blurred by noise"></canvas>
+    </div>
+    <div class="controls">
+      <label for="snr">Signal above the noise <output id="snrOut" for="snr">26 dB</output></label>
+      <input id="snr" type="range" min="2" max="32" value="26" step="0.5">
+      <fieldset>
+        <legend>Modulation</legend>
+        <label><input type="radio" name="mod" value="2"> QPSK</label>
+        <label><input type="radio" name="mod" value="3"> 16QAM</label>
+        <label><input type="radio" name="mod" value="4" checked> 64QAM</label>
+      </fieldset>
+      <p id="verdict" aria-live="polite"></p>
+    </div>
+    <figcaption>Try it: weaken the signal, then switch to QPSK. The limits are those we measured by adding noise to real recordings. The picture is a drawing, not footage.</figcaption>
+  </figure>
+</section>
+
+<section class="warn" aria-labelledby="warnh">
+  <h2 id="warnh">This software transmits</h2>
+  <p>The VTX only sends video while it hears goggles, so the adapter imitates them until you press Stop. Check that you may transmit around 5.8 GHz where you are. Use it only with your own VTX, always with its antenna on and a fan running. Don’t rely on it for flying.</p>
+</section>
+
+<section id="need" class="two">
+  <div>
+    <h2>What you need</h2>
+    <dl>
+      <dt>An RTL8812EU adapter</dt>
+      <dd>USB ID 0bda:a81a. Other WiFi adapters don’t work yet.</dd>
+      <dt>An Avatar VTX</dt>
+      <dd>Tested with the V2 1S and the V2 HD kit (single antenna).</dd>
+      <dt>A phone or a PC</dt>
+      <dd>A 64-bit Android phone with Android 10 or later and USB OTG, tested on a Poco F4 GT. Or a Linux PC from about 2013 or newer, with <code>mpv</code> or <code>ffplay</code>.</dd>
+    </dl>
+  </div>
+  <div>
+    <h2>Getting a picture</h2>
+    <ol>
+      <li><strong>Connect the adapter</strong> and allow access to it.</li>
+      <li><strong>Bind the VTX.</strong> Press its bind button, then choose “Bind new VTX”. A VTX remembers one pair of goggles, so bind your real goggles again before you next use them.</li>
+      <li><strong>Press Start.</strong> The adapter takes about 40 seconds to get ready.</li>
+    </ol>
+  </div>
+</section>
+
+<section id="settings" class="shot">
+  <div>
+    <h2>Change the VTX from your screen</h2>
+    <p>Settings travel over the same link as the video. The VTX confirms each one and keeps it, even without power.</p>
+    <table>
+      <tbody>
+        <tr><th scope="row">Picture</th><td>720p or 1080p, at 60 or 100 frames a second</td></tr>
+        <tr><th scope="row">VTX power</th><td>25, 200, 350, 500 or 700 mW, and standby until armed. Small VTXs limit it themselves.</td></tr>
+        <tr><th scope="row">Camera</th><td>Scene, exposure, saturation, sharpness, white balance, rotation, shape, noise reduction, anti-flicker</td></tr>
+        <tr><th scope="row">Recording</th><td>What you watch, saved as it arrives: MP4 on the phone, MKV on the PC. The VTX’s own recording can be started and stopped too.</td></tr>
+        <tr><th scope="row">On screen</th><td>Flight controller OSD, battery voltage, temperature, link quality</td></tr>
+      </tbody>
+    </table>
+    <p>Normal video is about 1.3 Mbit/s at every picture size. An experimental mode asks for 3 to 4 Mbit/s, but the VTX can drop out for about 8 seconds with it. 40 MHz channels are not supported, and range in flight has not been measured.</p>
+  </div>
+  <img src="app-settings.png" width="890" height="1080" alt="The Android app’s settings for picture size, VTX power and standby, each with a slider and a Set button" loading="lazy">
+</section>
+
+<section id="how">
+  <h2>How a WiFi adapter becomes goggles</h2>
+  <p class="lead">Every 7.163 ms there is a turn. The VTX sends video in each one. The adapter listens every time, and calls in every third.</p>
+  <div class="strip" tabindex="0" role="group" aria-label="Time line, scrolls sideways on small screens"><svg class="time" viewBox="0 0 1000 190" role="img" aria-label="Six turns of 7.163 milliseconds. The adapter sends a beacon in the first and fourth. The VTX sends a burst of video in all of them.">
+    <g id="turns"></g>
+  </svg></div>
+  <div class="steps">
+    <div><h3>Call</h3><p>The goggles’ beacon isn’t WiFi. We send an ordinary WiFi packet whose contents are calculated so that its waveform contains the beacon.</p></div>
+    <div><h3>Listen</h3><p>A small program inside the adapter’s chip captures raw radio samples at the moment the VTX sends. About 190 times a second.</p></div>
+    <div><h3>Decode</h3><p>The phone or PC turns the samples into HEVC video: 1728 carriers, error correction, and repair of whatever got lost.</p></div>
+  </div>
+  <p>Have another radio in mind? The <a href="https://github.com/Fire18Parrot/AVATAR-OPENRX/blob/main/docs/PORTING.md">porting guide</a> describes the timing, the beacon and the video signal, and which parts of the code you can reuse.</p>
+</section>
+
+<section class="thanks">
+  <h2>Thank you, MH1412</h2>
+  <p>The video decoder builds on <a href="https://github.com/mh1412/Artosyn-Reverse-Engineering">MH1412’s Artosyn reverse engineering</a>, published here with their permission. Thanks also to the authors of <a href="https://github.com/snokvist/devourer">devourer</a> and <a href="https://github.com/snokvist/wifi-sdr">wifi-sdr</a>, who made this adapter usable as a radio.</p>
+</section>
+</main>
+
+<footer>
+  <p>GPL-2.0, without any warranty. Not connected with Caddx, Walksnail or Artosyn; their names only say what this works with.</p>
+  <p><a href="https://github.com/Fire18Parrot/AVATAR-OPENRX/issues">Report a problem</a></p>
+</footer>
+<script src="demo.js"></script>
+</body>
+</html>
