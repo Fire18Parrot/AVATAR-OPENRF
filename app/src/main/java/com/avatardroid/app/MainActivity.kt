@@ -57,6 +57,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private val ui = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()          // the native calls that wait, in order
     private lateinit var usb: UsbManager
+    private val recorder get() = recorderOrNull ?: Recorder(applicationContext.contentResolver).also { recorderOrNull = it; video.recorder = it }
     private var conn: UsbDeviceConnection? = null                      // worker thread only
     private var run = Run.STOPPED
     private var note = ""                                              // what to tell the user while stopped
@@ -88,6 +89,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var state: TextView
     private lateinit var start: Button
     private lateinit var replay: Button
+    private lateinit var record: Button; private lateinit var recordNote: TextView
     private lateinit var answer: TextView
     private lateinit var details: TextView
     private val settings = ArrayList<SettingRow>()
@@ -186,7 +188,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private fun stopAll(why: String) {
         run = Run.STOPPED; note = why; target = null; asked = null; session++; up = false
         closeWaiting()
-        worker.execute { Native.stop(); conn?.close(); conn = null }
+        worker.execute { recorder.stop(); Native.stop(); conn?.close(); conn = null }
         refresh()
     }
 
@@ -421,6 +423,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         replay.visibility = if (run == Run.STOPPED && recording().exists()) View.VISIBLE else View.GONE
         val can = run == Run.RADIO && link && s.optString("cmd_state") != "sending"
         settings.forEach { it.enable(can) }
+        record.visibility = if (run == Run.STOPPED) View.GONE else View.VISIBLE
+        record.text = if (recorder.on) "Stop recording  %d:%02d".format(recorder.seconds / 60, recorder.seconds % 60) else "Record"
+        recordNote.text = when { recorder.error.isNotEmpty() -> recorder.error; recorder.files > 0 -> "Saved in the gallery, Movies/AvatarDROID."; else -> "" }
+        recordNote.visibility = if (recordNote.text.isEmpty()) View.GONE else View.VISIBLE
         answer.text = when (s.optString("cmd_state")) {
             "sending" -> "Sending ${label(s.optString("cmd"))}"
             "done" -> "The VTX took ${label(s.optString("cmd"))}"
@@ -441,10 +447,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun label(c: String): String {
-        val r = settings.firstOrNull { it.command == c.substringBefore(':') } ?: return "the test"
-        return "${r.title.lowercase()} ${r.show(c.substringAfter(':').toIntOrNull() ?: 0)}"
-    }
+    private fun label(c: String) = settings.firstNotNullOfOrNull { it.describe(c) } ?: "the test"
 
     // ---- the screen ----
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -495,6 +498,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         advice = text(13f, SOFT); add(advice, 6)
         start = button("Start", 0xFF1E8A7C.toInt()) { if (run == Run.STOPPED) startRadio(chosen()) else stopAll("") }; add(start, 12)
         restart = button("", 0xFF1E8A7C.toInt()) { stopAll(""); startRadio(chosen()) }; add(restart, 8)
+        record = button("Record", SLATE) { if (recorder.on) worker.execute { recorder.stop() } else recorder.start(); refresh() }; add(record, 8)
+        recordNote = text(12f, SOFT); add(recordNote, 2)
         replay = button("Play the recording", SLATE) { startReplay() }; add(replay, 8)
         vtx = button("", SLATE) { chooseVtx() }; add(vtx, 18)
         vtxId = text(12f, SOFT).apply { setPadding(dp(4), 0, 0, 0) }; add(vtxId, 4)
@@ -518,34 +523,59 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         add(text(12f, SOFT).apply { text = "Experimental: a sharper picture with fewer frames a second. If the picture does not come back after a break, switch the VTX off and on." }, 0)
         setPower(power.progress); Native.quality(more.isChecked)
         showOsd = Switch(this).apply { text = "Flight controller OSD"; setTextColor(Color.WHITE); isChecked = store().getBoolean("osd", true); setOnCheckedChangeListener { _, on -> store().edit().putBoolean("osd", on).apply() } }; add(showOsd, 14)
-        add(text(16f).apply { text = "VTX settings"; typeface = Typeface.DEFAULT_BOLD }, 18)
-        for ((t, c, v) in listOf(Triple("Exposure", "2", listOf(-10, -7, -3, 0, 3, 7, 10)), Triple("Saturation", "3", (1..10).toList()), Triple("Sharpness", "4", (1..10).toList()), Triple("White balance", "5", listOf(0, 3000, 4000, 5000, 5600, 6500, 7500)), Triple("Anti-flicker", "31", listOf(0, 1)))) {
-            val r = SettingRow(t, c, v); settings += r; add(r.view, 8)
+        fun part(t: String, note: String, vararg rows: SettingRow) {
+            add(text(16f).apply { text = t; typeface = Typeface.DEFAULT_BOLD }, 18); if (note.isNotEmpty()) add(text(12f, SOFT).apply { text = note }, 2)
+            for (r in rows) { settings += r; add(r.view, 8) }
         }
+        fun numbers(l: Iterable<Int>, name: (Int) -> String = { "$it" }) = l.map { "$it" to name(it) }
+        fun names(vararg l: String) = l.mapIndexed { i, n -> "$i" to n }
+        val shutter = listOf(0, 60, 80, 100, 120, 160, 200, 240, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 8000)
+        val iso = listOf(0, 100, 200, 400, 800, 1600, 3200, 6400, 8000, 10000, 12800, 16000, 20000, 25600, 51200)
+        part("VTX: picture and power", "The VTX keeps these. The picture stops for 5 to 15 seconds when its size changes. More VTX power gives more range and heat: use only what your local rules allow, and full power without standby only with cooling.",
+            SettingRow("Picture", "res", listOf("720:60" to "720p 60", "720:100" to "720p 100", "1080:60" to "1080p 60", "1080:100" to "1080p 100")),
+            SettingRow("VTX power", "txp", listOf("10" to "25 mW", "19" to "200 mW", "21" to "350 mW", "23" to "500 mW", "24" to "700 mW")),
+            SettingRow("Standby until armed", "standby", listOf("1" to "on, low power", "0" to "off, full power"), 0))
+        part("VTX: camera", "The app cannot read what the VTX has now. The sliders start at the factory's values.",
+            SettingRow("Scene", "1", names("day", "race", "night")),
+            SettingRow("Exposure", "2", numbers(listOf(-10, -7, -3, 0, 3, 7, 10)) { "%+.1f EV".format(it / 10f) }, 3),
+            SettingRow("Saturation", "3", numbers(1..10), 4), SettingRow("Sharpness", "4", numbers(1..10), 4),
+            SettingRow("White balance", "5", numbers(listOf(0, 3000, 4000, 5000, 5600, 6500, 7500)) { if (it == 0) "automatic" else "$it K" }),
+            SettingRow("Noise reduction 3D", "27", names("off", "low", "mid", "high"), 2), SettingRow("Noise reduction 2D", "28", names("off", "low", "mid", "high"), 2),
+            SettingRow("Rotation", "6", numbers(listOf(0, 180)) { "$it\u00b0" }), SettingRow("Shape", "7", names("4:3", "16:9", "4:3 full"), 1),
+            SettingRow("Anti-flicker", "31", names("off", "on")))
+        part("VTX: shutter and ISO", "Only for VTXs with a suitable camera. The V2 1S stores these, but the picture does not change.",
+            SettingRow("Shutter", "19", numbers(shutter) { if (it == 0) "automatic" else "1/$it s" }),
+            SettingRow("ISO mode", "29", names("highest ISO", "fixed ISO")), SettingRow("ISO", "20", numbers(iso) { if (it == 0) "automatic" else "$it" }))
+        part("VTX: its own recording", "Recording into the VTX's own memory.",
+            SettingRow("Record", "vtxrec", listOf("9" to "start", "10" to "stop")), SettingRow("Overwrite old files", "11", names("off", "on")),
+            SettingRow("File length", "22", numbers(listOf(5, 10, 30, 255)) { if (it == 255) "one file" else "$it min" }),
+            SettingRow("Stabilisation", "21", names("off", "on")), SettingRow("Recorded saturation", "25", numbers(1..10), 4), SettingRow("Recorded sharpness", "26", numbers(1..10), 4))
         answer = text(13f, SOFT); add(answer, 8)
         add(text(16f).apply { text = "Details"; typeface = Typeface.DEFAULT_BOLD }, 18)
         details = text(12f, SOFT); add(details, 4)
         return ScrollView(this).apply { setBackgroundColor(0xE610202B.toInt()); isClickable = true; defaultFocusHighlightEnabled = false; addView(box) }
     }
 
-    /** A setting of the VTX: a slider and a button that sends it. What the VTX has now cannot be read, so it starts at the factory's value. */
-    private inner class SettingRow(val title: String, val command: String, private val values: List<Int>) {
-        private val name = text(14f); private val bar = SeekBar(this@MainActivity); private val send = button("Set", SLATE) { if (!Native.command("$command:${values[bar.progress]}")) answer.text = "Not sent: the link is busy."; refresh() }
+    /** A setting of the VTX: a slider and a button that sends it. What the VTX has now cannot be read, so it starts at the usual value. [values]: what is sent, and its name. */
+    private inner class SettingRow(val title: String, val command: String, private val values: List<Pair<String, String>>, start: Int = 0) {
+        private val name = text(14f); private val bar = SeekBar(this@MainActivity); private val send = button("Set", SLATE) { if (!Native.command(sent(values[bar.progress].first))) answer.text = "Not sent: the link is busy."; refresh() }
+        private fun sent(v: String) = if (command == "vtxrec") "$v:0" else "$command:$v"
         val view = LinearLayout(this@MainActivity).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; addView(name); addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, dp(36))) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             addView(send, LinearLayout.LayoutParams(dp(64), dp(44)))
         }
         init {
-            bar.max = values.size - 1; bar.progress = when (command) { "2" -> 3; "3", "4" -> 4; else -> 0 }; bar.contentDescription = title; say()
+            bar.max = values.size - 1; bar.progress = start; bar.contentDescription = title; say()
             bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(b: SeekBar, p: Int, user: Boolean) = say()
                 override fun onStartTrackingTouch(b: SeekBar) {}
                 override fun onStopTrackingTouch(b: SeekBar) {}
             })
         }
-        fun show(v: Int) = when (command) { "2" -> "%+.1f EV".format(v / 10f); "5" -> if (v == 0) "automatic" else "$v K"; "31" -> if (v == 0) "off" else "on"; else -> "$v" }
-        private fun say() { name.text = "$title  ${show(values[bar.progress])}" }
+        /** "sharpness 4" for the command "4:4"; null if it is not one of this setting's. */
+        fun describe(c: String) = values.firstOrNull { sent(it.first) == c }?.let { "${title.replaceFirstChar(Char::lowercase)} ${it.second}" }
+        private fun say() { name.text = "$title  ${values[bar.progress].second}" }
         fun enable(on: Boolean) { send.isEnabled = on; send.alpha = if (on) 1f else .4f }
     }
 
@@ -573,6 +603,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             "bandwidth_40" to "The VTX sends 40 MHz wide. The app can only read 20 MHz.",
             "bandwidth_10" to "The VTX sends 10 MHz wide. The app can only read 20 MHz.",
             "no_video" to "Linked, but the VTX sends no picture. Switch the VTX off and on.")
+        private var recorderOrNull: Recorder? = null
         private val video = VideoOut()                                  // one per process, as the native receiver is
     }
 }

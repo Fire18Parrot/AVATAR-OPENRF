@@ -1,5 +1,7 @@
 # AVATAR-OPENRX
 
+**Website: [fire18parrot.github.io/AVATAR-OPENRX](https://fire18parrot.github.io/AVATAR-OPENRX/)**
+
 Open receiver for Walksnail Avatar video transmitters: watch the picture on an Android phone or a Linux PC, with the goggles off, using an RTL8812EU WiFi adapter.
 
 > [!WARNING]
@@ -11,13 +13,23 @@ Open receiver for Walksnail Avatar video transmitters: watch the picture on an A
 | Adapter | RTL8812EU only (USB ID 0bda:a81a). The RTL8812BU is not supported yet: it needs its own on-chip timing program |
 | VTX tested | Avatar V2 1S, Avatar V2 HD kit (single antenna) |
 | Phone tested | Poco F4 GT (arm64, Android 10 or later needed) |
-| Video | 720p60, 720p100; about 1.3 Mbit/s, or 3-4 Mbit/s with "More video data" (experimental) |
+| Video | 720p60, 720p100, 1080p60, 1080p100; about 1.3 Mbit/s, or 3-4 Mbit/s with "More video data" (experimental) |
+| Recording | what you watch, without re-encoding: MP4 in the phone's gallery, MKV on the PC |
+| VTX settings | picture size, VTX power, standby, scene, exposure, saturation, sharpness, white balance, rotation, shape, noise reduction, anti-flicker, the VTX's own recording (see below) |
 | Channels | 5735, 5770, 5805, 5839 MHz; a few extra ones behind a switch, not tested |
-| Other | binding, telemetry, flight controller OSD, white balance, sharpness, exposure, saturation, adapter power |
+| Other | binding, telemetry, flight controller OSD, adapter power |
 
 **Known problem:** with "More video data" the VTX can freeze and drop out for about 8 seconds (once in a 4-minute test). In normal mode this did not happen in 4 minutes. The cause is not known.
 
-Not working or not known: 1080p, 40 MHz channels, VTX power control, recording, flight range.
+**40 MHz channels** are not supported. The adapter can take a fixed number of samples in each capture and only so many captures a second over USB 2. At 40 MHz it would get no more video data than at 20 MHz, and the signal would need to be about 3 dB stronger. Flight range has not been measured.
+
+### VTX settings
+The VTX stores every setting, also with the power off. The app cannot read the present values, so its sliders start at the factory's values.
+- **Picture size:** the picture stops for 5 to 15 seconds while the VTX changes. All sizes share the same data rate, so 1080p100 has the least data for each picture.
+- **VTX power:** 25 to 700 mW; small VTXs limit it themselves. Without "Standby until armed" switched off, a disarmed VTX stays at low power whatever you set. In a test at close range, going from 25 to 200 mW made the signal about 11 dB stronger. More power means more heat, and it is on you to know what is allowed where you are.
+- **Shutter and ISO:** the V2 1S stores them, but its picture did not change. The firmware uses them only with other cameras.
+- **Left out on purpose:** formatting the VTX's memory and the factory reset.
+- Tested on air: picture sizes, VTX power, standby, rotation, shape, sharpness, white balance, shutter, ISO. The others use the same message with the values of the goggles' menu, but have not been tried.
 
 ## Android app
 1. Connect the adapter by USB OTG and allow access to it.
@@ -33,7 +45,7 @@ cd AVATAR-OPENRX && ./build.sh          # ./build.sh x86_64 for the emulator
 ```
 
 ## Linux AppImage
-Download `avatar-openrx-x86_64.AppImage` from the [releases](https://github.com/Fire18Parrot/AVATAR-OPENRX/releases), make it executable and start it: a terminal menu offers watching, binding, channel and power. Needs `mpv` or `ffplay`, a processor from about 2013 or newer (AVX2), and Ubuntu 22.04 or anything newer. The first time, choose "USB permission" once. It keeps its own goggles ID, so bind the VTX to it, or enter the IDs that the Android app shows. Build it yourself with `appimage/build.sh`.
+Download `avatar-openrx-x86_64.AppImage` from the [releases](https://github.com/Fire18Parrot/AVATAR-OPENRX/releases), make it executable and start it: a terminal menu offers watching, recording, binding, channel and power. While watching, type VTX settings into the terminal, for example `res:1080:60`; `settings` lists them. Needs `mpv` or `ffplay`, a processor from about 2013 or newer (AVX2), and Ubuntu 22.04 or anything newer. The first time, choose "USB permission" once. It keeps its own goggles ID, so bind the VTX to it, or enter the IDs that the Android app shows. Build it yourself with `appimage/build.sh`.
 
 ## Building for Linux
 Needs a C++20 compiler, CMake, pkg-config and libusb-1.0; `mpv` or `ffplay` to watch.

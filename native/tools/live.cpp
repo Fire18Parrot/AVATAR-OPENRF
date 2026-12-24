@@ -8,6 +8,7 @@
 //   -p 0,20  sending power, 0.25 dB a step above the lowest (default 0), a list goes on every 8 linked seconds; never above the adapter's calibrated level      -m  ask for more video      -M 0:0,4:3  the same with chosen patterns (Engine::ask), 9 linked seconds each
 //   -t s     stop after s seconds (default: until Ctrl-C, or until the player closes)
 //   -x CMD   send this command once there is telemetry, e.g. 4:5      -i   take commands from the keyboard, one per line
+//   -r NAME  record: NAME.mkv, and NAME-2.mkv and so on when the picture size changes
 //   -d DEV   /dev/bus/usb/BBB/DDD, opened as Android does it (default: search the USB bus)      -q   status only when something changes
 // COUNT=file: adds the packets sent to the number in that file, as avlive does.
 #include <array>
@@ -27,11 +28,17 @@
 #include <thread>
 #include <unistd.h>
 #include "engine.h"
+#include "mkv.h"
 static std::atomic<bool> g_stop{false};
 static std::string field(const std::string &s, const std::string &k) { size_t a = s.find("\"" + k + "\":"); if (a == std::string::npos) return {}; a += k.size() + 3; const bool q = s[a] == '"'; a += q; return s.substr(a, s.find_first_of(q ? "\"" : ",}", a) - a); }
 // Pictures go to their own thread, so a slow player cannot hold up the radio; after a jam it goes on at a key frame.
 struct Out {
-  std::string path; std::mutex m; std::condition_variable c; std::deque<std::vector<uint8_t>> q; std::vector<uint8_t> sets; bool end = false, wait = false, stream = false; int lost = 0; std::thread t;
+  std::string path; std::mutex m; std::condition_variable c; std::deque<std::vector<uint8_t>> q; std::vector<uint8_t> sets; bool end = false, wait = false, stream = false; int lost = 0; std::thread t; std::string rec; avrx::MkvWriter mkv; int files = 0; std::vector<uint8_t> rsets; bool rfail = false;
+  void record(const uint8_t *d, size_t n, bool key, bool conf) {
+    if (rec.empty() || rfail) return; if (conf) { rsets.assign(d, d + n); return; } const int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (key && (!mkv.active() || mkv.sets() != rsets)) { mkv.close(); int w = 0, h = 0; avrx::sets_size(rsets, w, h); std::string p; do p = rec + (files ? "-" + std::to_string(files + 1) : "") + ".mkv"; while (access(p.c_str(), F_OK) == 0 && ++files < 1000); files++; rfail = !mkv.open(p, rsets, w, h); std::fprintf(stderr, rfail ? "RECORDING FAILED %s\n" : "RECORDING %s\n", p.c_str()); }
+    if (mkv.active() && !mkv.add(d, n, key, ms)) { rfail = true; mkv.close(); std::fprintf(stderr, "RECORDING FAILED, is the disk full?\n"); }
+  }
   void put(const uint8_t *d, size_t n, bool key, bool conf) {
     std::lock_guard l(m); if (conf) sets.assign(d, d + n); if (q.size() > 120) { lost += int(q.size()); q.clear(); wait = true; }
     if (wait && !conf) { if (!key) { lost++; return; } wait = false; q.push_back(sets); } q.emplace_back(d, d + n); static const uint8_t aud[] = {0, 0, 0, 1, 0x46, 1, 0x50}; if (stream && !conf) q.back().insert(q.back().end(), aud, aud + 7); c.notify_one();   // the mark lets a player show the picture at once
@@ -45,17 +52,17 @@ struct Out {
   }
 };
 int main(int c, char **v) {
-  avrx::RadioTarget t; int secs = 0; std::vector<int> steps; std::vector<std::array<int, 3>> asks; size_t an = 0; int asince = 0; bool more = false; size_t step = 0; int since = 0; std::string cmd, dev; bool keys = false, quiet = false;
-  for (int o; (o = getopt(c, v, "c:v:g:bS:s:t:x:id:qlp:mM:")) != -1;) switch (o) {
+  std::string rec; avrx::RadioTarget t; int secs = 0; std::vector<int> steps; std::vector<std::array<int, 3>> asks; size_t an = 0; int asince = 0; bool more = false; size_t step = 0; int since = 0; std::string cmd, dev; bool keys = false, quiet = false;
+  for (int o; (o = getopt(c, v, "c:v:g:bS:s:t:x:id:qlp:mM:r:")) != -1;) switch (o) {
     case 'c': t.channel_mhz = std::atoi(optarg); break; case 'v': { char *e = nullptr; t.vtx = uint32_t(std::strtoul(optarg, &e, 16)); if (*e || e - optarg != 8) { std::fprintf(stderr, "a VTX ID has 8 hex digits\n"); return 2; } } break; case 'b': t.bind = true; break; case 'S': t.bind = true; t.bind_until = *optarg; if (*optarg < 'a' || *optarg > 'e' || optarg[1]) { std::fprintf(stderr, "-S a, b, c or d\n"); return 2; } break; case 's': t.own_search = *optarg != '0'; break; case 't': secs = std::atoi(optarg); break; case 'x': cmd = optarg; break; case 'i': keys = true; break; case 'd': dev = optarg; break; case 'q': quiet = true; break;
-    case 'p': for (char *a = std::strtok(optarg, ","); a; a = std::strtok(nullptr, ",")) steps.push_back(std::atoi(a)); break; case 'm': more = true; break; case 'M': for (char *a = std::strtok(optarg, ","); a; a = std::strtok(nullptr, ",")) { int x = 0, y = 0, z = 4; std::sscanf(a, "%d:%d:%d", &x, &y, &z); asks.push_back({x, y, z}); } break;
+    case 'p': for (char *a = std::strtok(optarg, ","); a; a = std::strtok(nullptr, ",")) steps.push_back(std::atoi(a)); break; case 'm': more = true; break; case 'r': rec = optarg; break; case 'M': for (char *a = std::strtok(optarg, ","); a; a = std::strtok(nullptr, ",")) { int x = 0, y = 0, z = 4; std::sscanf(a, "%d:%d:%d", &x, &y, &z); asks.push_back({x, y, z}); } break;
     case 'g': { char *e = nullptr; t.goggles = uint32_t(std::strtoul(optarg, &e, 16)); if (*e || e - optarg != 8 ) { std::fprintf(stderr, "a goggles ID has 8 hex digits\n"); return 2; } } break;
     case 'l': for (auto &p : avrx::channels()) std::printf("%d  WiFi centre %d, beacon %+.1f, video %+.0f MHz%s\n", p.channel_mhz, p.wifi_centre_mhz, p.beacon_off_hz / 1e6, p.video_off_hz / 1e6, p.extra ? "  (extra: check the local rules)" : ""); return 0;
     default: std::fprintf(stderr, "live [-c MHz] [-v ID] [-g ID] [-b] [-S step] [-s 0|1] [-t seconds] [-x command] [-i] [-d device] [-q] [-l] assets-folder out.hevc|fifo|-\n"); return 2; }
   if (c - optind != 2) { std::fprintf(stderr, "live [-c MHz] [-v ID] [-g ID] [-b] [-S step] [-s 0|1] [-t seconds] [-x command] [-i] [-d device] [-q] [-l] assets-folder out.hevc|fifo|-\n"); return 2; }
-  const std::string a = v[optind]; Out o; o.path = v[optind + 1]; int fd = -1; if (!dev.empty() && (fd = open(dev.c_str(), O_RDWR)) < 0) { std::perror("adapter"); return 1; }
+  const std::string a = v[optind]; Out o; o.rec = rec; o.path = v[optind + 1]; int fd = -1; if (!dev.empty() && (fd = open(dev.c_str(), O_RDWR)) < 0) { std::perror("adapter"); return 1; }
   std::signal(SIGINT, [](int) { g_stop = true; }); std::signal(SIGTERM, [](int) { g_stop = true; }); std::signal(SIGHUP, [](int) { g_stop = true; }); std::signal(SIGPIPE, SIG_IGN); std::atomic<int> n{0}; FILE *say = stderr;
-  int code = 0; { avrx::Engine e({a + "/tables.bin", a + "/beacons.bin", a + "/commands.bin", 4}, {[&](const uint8_t *d, size_t l, bool key, bool conf) { o.put(d, l, key, conf); n += !conf; }, [&](const std::string &s) { std::fprintf(say, "LOG %s\n", s.c_str()); }});
+  int code = 0; { avrx::Engine e({a + "/tables.bin", a + "/beacons.bin", a + "/commands.bin", 4}, {[&](const uint8_t *d, size_t l, bool key, bool conf) { o.record(d, l, key, conf); o.put(d, l, key, conf); n += !conf; }, [&](const std::string &s) { std::fprintf(say, "LOG %s\n", s.c_str()); }});
     e.quality(more); if (!e.start_radio(fd, t)) { std::fprintf(stderr, "%s\n", field(e.status(), "error").c_str()); return 1; } o.t = std::thread([&] { o.run(); });
     std::string s, was, cs; bool bound = false; const auto t0 = std::chrono::steady_clock::now();
     for (int k = 0; !g_stop && (secs <= 0 || std::chrono::steady_clock::now() - t0 < std::chrono::seconds(secs)); k++) {
@@ -68,5 +75,5 @@ int main(int c, char **v) {
       if (!cmd.empty() && field(s, "link") == "true" && s.find("\"tel\":{\"") != std::string::npos && e.command(cmd)) cmd.clear();
     }
     e.stop(); s = e.status(); std::fprintf(say, "%s\n", s.c_str()); if (const char *f = std::getenv("COUNT")) { long k = 0; { std::ifstream i(f); i >> k; } std::ofstream(f) << k + std::atol(field(s, "sent").c_str()); } }
-  { std::lock_guard l(o.m); o.end = true; } g_stop = true; o.c.notify_all(); o.t.join(); std::fprintf(say, "pictures %d, not written for a slow player %d\n", int(n), o.lost); return code;
+  if (o.mkv.active()) std::fprintf(stderr, "recorded %d pictures\n", int(o.mkv.pictures())); o.mkv.close(); { std::lock_guard l(o.m); o.end = true; } g_stop = true; o.c.notify_all(); o.t.join(); std::fprintf(say, "pictures %d, not written for a slow player %d\n", int(n), o.lost); return code;
 }

@@ -43,6 +43,7 @@ namespace avrx { struct Shot { uint32_t n = 0, arm5 = 0, corr = 0, skipped = 0; 
 #include "decoder.h"
 #include "engine.h"
 #include "reply.h"
+#include "sps.h"
 #include "osd.h"
 #include "telemetry.h"
 namespace avrx {
@@ -69,15 +70,6 @@ static float repeats(const std::vector<cf> &x, double scale) {
   std::vector<std::complex<double>> c(size_t(n - lag) + 1); std::vector<double> e(c.size()); for (int i = 0; i < n - lag; i++) { c[i + 1] = c[i] + std::complex<double>(x[i] * std::conj(x[i + lag])); e[i + 1] = e[i] + .5 * (std::norm(x[i]) + std::norm(x[i + lag])); }
   double best = 0; for (int i = 0; i < int(sym); i++) { std::complex<double> a = 0; double b = 0; for (double j = i; j + cp <= n - lag; j += sym) { const int k = int(j); a += c[k + cp] - c[k]; b += e[k + cp] - e[k]; } best = std::max(best, std::abs(a) / std::max(b, 1e-9)); }
   return float(best);
-}
-// Picture size from an HEVC sequence parameter set (Annex B NAL unit with 4-byte start code).
-static bool sps_size(const Bytes &n, int &w, int &h) {
-  Bytes b; for (size_t i = 6; i < n.size(); i++) if (!(n[i] == 3 && i >= 8 && !n[i - 1] && !n[i - 2])) b.push_back(n[i]);
-  size_t p = 0; auto u = [&](int k) { uint32_t v = 0; while (k--) { v = v << 1 | (p / 8 < b.size() ? b[p / 8] >> (7 - p % 8) & 1u : 0u); p++; } return v; };
-  auto ue = [&] { int z = 0; while (z < 31 && p / 8 < b.size() && !u(1)) z++; return (1u << z) - 1 + u(z); };
-  u(4); const int sub = int(u(3)); u(1); p += 96; uint32_t f = 0; for (int i = 0; i < sub; i++) f = f << 2 | u(2); if (sub) p += size_t(2 * (8 - sub)); for (int i = sub - 1; i >= 0; i--) p += size_t((f >> (2 * i + 1) & 1) * 88 + (f >> (2 * i) & 1) * 8);
-  ue(); const uint32_t c = ue(); if (c == 3) u(1); uint32_t x = ue(), y = ue(); if (u(1)) { const uint32_t sx = c == 1 || c == 2 ? 2 : 1, sy = c == 1 ? 2 : 1; const uint32_t l = ue(), r = ue(), t = ue(), o = ue(); x -= sx * (l + r); y -= sy * (t + o); }
-  if (p > 8 * b.size() || x < 16 || y < 16 || x > 8192 || y > 8192) return false; w = int(x); h = int(y); return true;
 }
 
 // Tracks the VTX frame on the chip's clock and works out schedule corrections.
@@ -150,7 +142,7 @@ struct Health {
 };
 
 struct Engine::Impl {
-  EngineConfig cfg; EngineOut o; std::vector<Bytes> beacons; struct Cmd { std::string name, reply; std::vector<Bytes> pk; int tries = 0; }; std::map<std::string, Cmd> cmds; std::unique_ptr<Tables> T; std::string bad;
+  EngineConfig cfg; EngineOut o; std::vector<Bytes> beacons; struct Cmd { std::string name, reply; std::vector<Bytes> pk; int tries = 0; std::string req; int mid = 28; bool quiet = false; }; std::unique_ptr<Tables> T; std::string bad;
   std::thread main; std::atomic<bool> halt{false}, running{false};
   std::mutex sm; std::string state = "stopped", error, tel, telraw, cmdname, cmdstate, chip; int64_t telat = 0;   // under sm
   std::atomic<int> locked{0}, sent{0}, relinks{0}, gain{0}, cost_us{0}; std::atomic<int64_t> lastok{0}; std::atomic<int> nbpsk{0}, nvid{0}, missed{0}, stall{0}; std::atomic<int> ask_every{0}, ask_low{0}, ask_base{2}, want_power{0}, now_power{0}, max_power{0}; std::atomic<bool> more{false}; std::atomic<uint64_t> nrec{0}, nbytes{0}, nshot{0}, ndrop{0}, npics{0}, nlost{0}, ngot{0}; std::atomic<float> level{0}, evm{0};
@@ -175,40 +167,68 @@ struct Engine::Impl {
 
   Impl(EngineConfig c, EngineOut out) : cfg(std::move(c)), o(std::move(out)) {
     try { T = std::make_unique<Tables>(cfg.tables); std::ifstream f(cfg.beacons, std::ios::binary); Bytes p(kPacket); while (f.read(reinterpret_cast<char *>(p.data()), kPacket)) beacons.push_back(p); if (beacons.size() != kBeacons) throw std::runtime_error("beacon file is damaged");
-      std::ifstream g(cfg.commands, std::ios::binary); auto u16 = [&](int &v) { uint8_t b[2]; if (!g.read(reinterpret_cast<char *>(b), 2)) return false; v = b[0] | b[1] << 8; return true; }; int n;
-      while (u16(n)) { Cmd k; k.name.resize(size_t(n)); g.read(k.name.data(), n); u16(n); k.reply.resize(size_t(n)); g.read(k.reply.data(), n); u16(n); if (!g || n < 1 || n > 11) throw std::runtime_error("command file is damaged"); for (int i = 0; i < n; i++) { if (!g.read(reinterpret_cast<char *>(p.data()), kPacket)) throw std::runtime_error("command file is damaged"); k.pk.push_back(p); } if (allowed(k.name, k.reply)) cmds[k.name] = k; }
     } catch (const std::exception &e) { bad = e.what(); }
+  }
+  // Commands that are not in the file (values read from the VTX's program). "res:HEIGHT:FPS": camera command 8 with channel 0, width, height, frames. "txp:N": system command 0x35, N + 4 = dBm; small VTXs limit it themselves. The VTX keeps both.
+  static std::string inner(int type, int seq, const Bytes &pl) {
+    Bytes p{0xff, 0x5a, 0, uint8_t(type), uint8_t(seq), uint8_t(seq >> 8), uint8_t(pl.size()), 0, 0, 0}; unsigned h = 0, s = 0; for (uint8_t b : p) h += b; for (uint8_t b : pl) s += b; p.push_back(uint8_t(h)); p.push_back(uint8_t(s)); p.push_back(uint8_t(s >> 8)); p.insert(p.end(), pl.begin(), pl.end()); return hexs(p);
+  }
+  // The settings of the VTX, by name ("4:10" = camera command 4 with 10). Numbers and values are those of the goggles' menu; the VTX does not check them, so this does. Not here on purpose: formatting, factory reset.
+  static bool request(const std::string &name, int seq, Cmd &k) {
+    int c = 0, v = 0, w = 0, n = 0; auto full = [&](const char *f, auto *...x) { n = 0; return std::sscanf(name.c_str(), f, x..., &n) == int(sizeof...(x)) && size_t(n) == name.size() && name.find_first_of(" \t\n+") == std::string::npos; };
+    auto in = [&](std::initializer_list<int> l) { return std::find(l.begin(), l.end(), v) != l.end(); }; k = Cmd{}; k.name = name;
+    if (full("res:%d:%d%n", &w, &v)) { if (!(w == 720 && v == 60) && !(w == 720 && v == 100) && !(w == 1080 && v == 60) && !(w == 1080 && v == 100)) return false; const int x = w == 720 ? 1280 : 1920;
+      k.req = k.reply = inner(8, seq, {0, uint8_t(x), uint8_t(x >> 8), uint8_t(w), uint8_t(w >> 8), uint8_t(v)}); return true; }   // the live picture (channel 0)
+    if (full("txp:%d%n", &v)) { if (!in({10, 19, 21, 23, 24})) return false; k.mid = 13; k.req = inner(4, 0, {0x35, uint8_t(v), 0}); k.reply = inner(4, 0, {0x35, 0}); return true; }   // v + 4 = dBm; small VTXs limit it
+    if (full("standby:%d%n", &v)) { if (!in({0, 1})) return false; k.mid = 13; k.req = inner(4, 0, {0x61, uint8_t(1 - v)}); k.reply = inner(4, 0, {0x61, 0}); return true; }   // 1: low power until armed (the VTX's own value is the other way round, measured)
+    if (!full("%d:%d%n", &c, &v) || name != std::to_string(c) + ":" + std::to_string(v)) return false; bool ok = false;
+    switch (c) {
+      case 1: ok = in({0, 1, 2}); break;                                       // scene: day, race, night
+      case 2: ok = in({-10, -7, -3, 0, 3, 7, 10}); break;                      // exposure, tenths of EV
+      case 3: case 4: case 25: case 26: ok = v >= 1 && v <= 10; break;         // saturation, sharpness; the same for the VTX's own recording
+      case 5: ok = v == 0 || (v >= 3000 && v <= 7500); break;                  // white balance: 0 automatic, else kelvin
+      case 6: ok = in({0, 180}); break;                                        // rotation
+      case 7: ok = in({0, 1, 2}); break;                        // 4:3, 16:9, 4:3 full
+      case 9: case 10: case 13: ok = v == 0; break;                            // recording in the VTX: start, stop; 13 does nothing (test)
+      case 11: case 21: case 23: case 24: case 29: case 31: ok = in({0, 1}); break;   // recording: loop, stabilisation, format, colours; ISO mode; anti-flicker
+      case 19: ok = in({0, 60, 80, 100, 120, 160, 200, 240, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 8000}); break;   // shutter 1/v s, 0 automatic
+      case 20: ok = in({0, 100, 200, 400, 800, 1600, 3200, 6400, 8000, 10000, 12800, 16000, 20000, 25600, 51200}); break;   // highest ISO, 0 automatic
+      case 22: ok = in({5, 10, 30, 255}); break;                               // minutes per recording file, 255 one file
+      case 27: case 28: ok = v >= 0 && v <= 3; break;                          // noise reduction 3D, 2D: off, low, mid, high
+    }
+    if (!ok) return false; k.req = k.reply = inner(c, seq, {uint8_t(v), uint8_t(v >> 8), uint8_t(v >> 16), uint8_t(v >> 24)}); return true;
+  }
+  // The frame around it, 10 bytes per beacon. Any thread.
+  std::mutex mm; std::shared_ptr<const BeaconMaker> amk; double amk_off = 0; std::atomic<int> cseq{0};
+  bool pack(Cmd &k, const Bytes &body) {
+    std::shared_ptr<const BeaconMaker> mk; { std::lock_guard l(mm); if (!plan) return false; if (!amk || amk_off != plan->beacon_off_hz) { amk = std::make_shared<BeaconMaker>(plan->beacon_off_hz); amk_off = plan->beacon_off_hz; } mk = amk; }
+    const size_t n = body.size(); Bytes u{0xff, 0x5a, 0x0f, uint8_t(n), uint8_t(n >> 8)}; unsigned h = 0, s = 0; for (uint8_t x : u) h += x; u.push_back(uint8_t(h)); for (uint8_t x : body) s += x; u.insert(u.end(), body.begin(), body.end()); u.push_back(uint8_t(s)); u.push_back(uint8_t(s >> 8));
+    BeaconPlan b = beacon_plan(found ? uint32_t(found) : target.vtx); b.mcs = ask_base == 2 ? 2 : 4; k.pk.clear();
+    for (size_t i = 0, q = 0; i < u.size(); i += 10, q++) { const size_t m = std::min<size_t>(10, u.size() - i); Bytes e{uint8_t(m << 2)}; e.insert(e.end(), u.begin() + long(i), u.begin() + long(i + m)); const int at = kLoop + 3 * int(q); Bytes x = mk->packet(beacon_message(b, BeaconKind::Connected, at, at - 150, e)); if (x.empty()) return false; k.pk.push_back(std::move(x)); }
+    return true;
   }
 
   // ---- what is sent: the proven files for the known VTX on 5839, made here for anything else ----
   static bool usual(const RadioTarget &t) { const RadioTarget d; return t.channel_mhz == d.channel_mhz && t.vtx == d.vtx && t.goggles == d.goggles && !t.bind && t.own_search <= 0; }
-  // Which camera commands may be sent: 2 exposure, 3 saturation, 4 sharpness, 5 white balance (0: automatic, else kelvin), 31 anti-flicker, 13 test. The VTX stores what it gets without checking the range, so this is the check. The reply text must belong to the name.
-  static bool allowed(const std::string &name, const std::string &reply) {
-    int c = 0, v = 0, n = 0; if (std::sscanf(name.c_str(), "%d:%d%n", &c, &v, &n) != 2 || size_t(n) != name.size() || name != std::to_string(c) + ":" + std::to_string(v)) return false;
-    if (!(c == 2 ? v >= -10 && v <= 10 : c == 3 || c == 4 ? v >= 1 && v <= 10 : c == 5 ? v == 0 || (v >= 3000 && v <= 7500) : c == 31 ? v == 0 || v == 1 : c == 13 && v == 0)) return false;
-    char a[9], b[9]; std::snprintf(a, sizeof a, "ff5a00%02x", unsigned(c)); std::snprintf(b, sizeof b, "%02x%02x%02x%02x", v & 255, v >> 8 & 255, v >> 16 & 255, v >> 24 & 255); return reply.size() == 34 && reply.compare(0, 8, a) == 0 && reply.compare(26, 8, b) == 0;
-  }
   BeaconPlan beacon_plan(uint32_t vtx) const { BeaconPlan b; b.channel_mhz = plan->channel_mhz; b.beacon_off_hz = plan->beacon_off_hz; b.vtx = vtx; b.goggles = target.goggles; b.search_known = target.own_search != 0; return b; }
-  std::map<std::string, Cmd> make_commands(const BeaconPlan &b) const {        // the answer in the file is the inner message; the frame around it is rebuilt (beacon_tx/cmd.py), 10 bytes per beacon
-    std::map<std::string, Cmd> o; std::vector<BeaconMessage> msg; std::vector<Cmd *> own;
-    for (const auto &[name, c] : cmds) {
-      Bytes u{0xff, 0x5a, 0x0f, 0, 0, 0, 0x20, 28}; for (size_t i = 0; i + 1 < c.reply.size(); i += 2) u.push_back(uint8_t(std::stoi(c.reply.substr(i, 2), nullptr, 16)));
-      const size_t n = u.size() - 6; u[3] = uint8_t(n); u[4] = uint8_t(n >> 8); unsigned h = 0, s = 0; for (int i = 0; i < 5; i++) h += u[size_t(i)]; u[5] = uint8_t(h); for (size_t i = 6; i < u.size(); i++) s += u[i]; u.push_back(uint8_t(s)); u.push_back(uint8_t(s >> 8));
-      Cmd &k = o[name]; k.name = name; k.reply = c.reply;
-      for (size_t i = 0, q = 0; i < u.size(); i += 10, q++) { const size_t m = std::min<size_t>(10, u.size() - i); Bytes e{uint8_t(m << 2)}; e.insert(e.end(), u.begin() + long(i), u.begin() + long(i + m)); const int at = kLoop + 3 * int(q); msg.push_back(beacon_message(b, BeaconKind::Connected, at, at - 150, e)); own.push_back(&k); }
-    }
-    auto p = make_packets(b, msg, cfg.threads); if (p.size() != msg.size()) return {}; for (size_t i = 0; i < p.size(); i++) own[i]->pk.push_back(std::move(p[i])); return o;
-  }
 
   // ---- decoding: captures in, pictures and messages out ----
   std::mutex m; std::condition_variable cv; std::deque<std::shared_ptr<Shot>> q; struct Done { std::shared_ptr<Shot> s; ShotResult r; std::optional<Reply> a; int shift = 0; bool full = false; }; std::map<uint32_t, Done> done; bool end = false; uint32_t next = 0, bn = 0;
   std::vector<std::thread> workers; std::atomic<int64_t> tx0{-1}, first{-1}; Tracker tr; Reorder ro; Osd osd; Pictures pic; std::atomic<int> shift{kShift}, newgain{0}; std::atomic<bool> wide{false}, busy{false}, reading{false}; int idle = 0, gwait = 0; bool hunt = false; int64_t since = 0; std::map<int, int> votes; uint32_t fulln = 0, fulls = 0; Health hl; std::vector<float> lv;
-  std::mutex cm; std::shared_ptr<Cmd> cmd; std::map<std::string, Cmd> ready, ready2;   /* ready2: the same asking for rate step 2, so that a command does not disturb the step in use */ std::string lastmsg;   // cm: cmd, ready (the commands for this target)
+  std::mutex cm; std::shared_ptr<Cmd> cmd; bool linkset = false;   /* the beacons for this target exist */ std::string lastmsg;   // cm: cmd, ready (the commands for this target)
   void whose(const Bytes &p) {                                                 // the VTX names itself and its goggles in the linked video, too: the same record as its first answer
     auto id = [&](size_t i) { return uint32_t(p[i]) << 24 | uint32_t(p[i + 1]) << 16 | uint32_t(p[i + 2]) << 8 | p[i + 3]; }; const uint32_t g = id(3), v = id(7); if (seen.exchange(v) != v) log("picture from VTX " + hex8(v) + ", its goggles " + hex8(g)); if (bind == kWaiting) { std::lock_guard l(bm); flow.reply(nowms(), g, v); }
   }
+  // After a change of the picture size the VTX says so (04, two words, width, height, frames, ..., a number) and sends no video until the receiver answers 08 and that number.
+  void new_size(const Bytes &p) {
+    auto u32 = [&](size_t i) { return uint32_t(p[i]) | uint32_t(p[i + 1]) << 8 | uint32_t(p[i + 2]) << 16 | uint32_t(p[i + 3]) << 24; }; const uint32_t w = u32(9), h = u32(13), n = u32(p.size() - 4); if (w < 16 || w > 8192 || h < 16 || h > 8192 || !plan) return;
+    { std::lock_guard l(cm); if (cmd && !cmd->quiet) return; }
+    auto k = std::make_shared<Cmd>(); k->name = "size"; k->quiet = true; k->reply = "-"; if (!pack(*k, {8, uint8_t(n), uint8_t(n >> 8), uint8_t(n >> 16), uint8_t(n >> 24)})) return;
+    log("the VTX announces " + std::to_string(w) + "x" + std::to_string(h) + ", confirming"); std::lock_guard l(cm); if (!cmd || cmd->quiet) cmd = k;
+  }
   void message(const Bytes &p) {
-    const std::string h = hexs(p); if (h == lastmsg) return; lastmsg = h; const std::string t = status_line(p); if (!t.empty()) { std::lock_guard l(sm); tel = t; telat = nowms(); }
+    const std::string h = hexs(p); if (h == lastmsg) return; lastmsg = h; if (std::getenv("AVMSG") && !(p.size() > 1 && p[1] == 0x0e)) log("message " + h); const std::string t = status_line(p); if (!t.empty()) { std::lock_guard l(sm); tel = t; telat = nowms(); }
+    if (p[0] == 4 && p.size() >= 40 && p.size() <= 80) new_size(p);
     std::shared_ptr<Cmd> c; { std::lock_guard l(cm); if (cmd && cmd->tries && h.find(cmd->reply) != std::string::npos) { c = cmd; cmd.reset(); } }
     if (c) { { std::lock_guard l(sm); cmdstate = "done"; } log("command " + c->name + " answered after " + std::to_string(c->tries) + " tries"); }
   }
@@ -244,7 +264,7 @@ struct Engine::Impl {
   void begin(int64_t t0 = 0) {                                                // t0: when the radio started, 0 = a replay
     end = false; since = t0; out_start(); next = bn = 0; q.clear(); done.clear(); tr.tx0 = &tx0; tr.firstslot = &first; tx0 = first = -1; tr.restart(); ro = Reorder{}; osd.reset(); ro.note = [this](const Bytes &u) { user_messages(u, [this](const Bytes &p) { if (p.size() > 2 && p[0] == 0x20 && p[1] == 0x42) osd.feed(&p[2], p.size() - 2, nowms()); }); }; pic = Pictures{}; pic.out = [this](const Bytes &b, bool k, bool c) { picture(b, k, c); };
     ro.out = [this](Bytes &&n) { pic.nal(std::move(n)); }; ro.gap = [] {}; shift = kShift; hunt = !usual(target); wide = hunt; idle = gwait = 0; votes.clear(); fulln = fulls = 0; hl = Health{}; found = seen = 0; bind = target.bind ? kWaiting : kOff; onair = false; if (target.bind) { std::lock_guard l(bm); flow.start(nowms(), target.goggles, target.bind_until); bstep = 0; } width = height = 0; layout = -1; prefix = kurt = 0; lv.clear(); lastmsg.clear(); gain = 0x3c; newgain = 0; sent = relinks = missed = stall = 0; nrec = nbytes = nshot = ndrop = npics = nlost = ngot = 0; lastok = 0; busy = reading = false;
-    { std::lock_guard l(sm); lt = 0; lb = lr = lp = ls = 0; tel.clear(); error.clear(); problem.clear(); cmdname.clear(); cmdstate.clear(); telat = 0; } { std::lock_guard l(cm); cmd.reset(); ready.clear(); }
+    { std::lock_guard l(sm); lt = 0; lb = lr = lp = ls = 0; tel.clear(); error.clear(); problem.clear(); cmdname.clear(); cmdstate.clear(); telat = 0; } { std::lock_guard l(cm); cmd.reset(); linkset = false; }
     for (int i = 0; i < std::max(1, cfg.threads); i++) workers.emplace_back([this] { priority(-4); auto d = std::make_unique<Decoder>(*T); std::unique_ptr<ReplyDecoder> rd; d->mix20 = int(std::lround(plan->video_off_hz / 1e6)); std::unique_lock l(m);
       for (;;) { cv.wait(l, [&] { return end || !q.empty(); }); if (end) return; auto sh = q.front(); q.pop_front(); const bool calm = q.size() < 6, full = wide && !(bind == kWaiting && bstep < 'e') && sh->n >= fulln && sh->n % 4 == fulls % 4 && !busy.exchange(true); if (full) { fulln = sh->n + 5; fulls++; } l.unlock(); Done dn{sh, {}}; dn.full = full; d->lock_shift = dn.full ? 999 : int(shift);   /* all shifts take 30 ms on a PC: about one in 5, the four slots of the schedule in turn, never two at once */ const auto t = clk::now(); dn.r = d->shot(sh->w.data(), 16320); if (dn.full) busy = false;
         if (bind == kWaiting && dn.r.cp >= .35f && (calm || !reading.exchange(true))) { if (!rd) { rd = std::make_unique<ReplyDecoder>(); rd->max_shift = 18; } dn.a = find_reply(*rd, *sh, dn.shift); if (!calm) reading = false; }   // 10 to 40 ms on a PC: with a long queue one at a time, but never none
@@ -272,8 +292,8 @@ void Engine::Impl::radio(int fd) {
   std::vector<Bytes> PK, PKn, PQ, PQn;   /* PQ: the 32 loop beacons asking for rate step 5, then 3, then 2 (see quality) */ std::atomic<bool> linkready{false}; std::mutex qm; struct Ahead { int64_t n; BindFlow::Want w; Bytes p; }; std::deque<Ahead> sq; std::atomic<int64_t> nowat{0}; std::thread feed; std::string ferr;   // PKn: the link beacons made after binding; sq: beacons for the binding steps waiting to be sent, with their numbers
   try {
     auto wrap = [](const Bytes &b) { auto h = devourer::build_stream_radiotap(devourer::parse_tx_mode_str("MCS7/40/SGI"), true); h.insert(h.end(), b.begin(), b.end()); return h; };
-    auto prepare = [&](uint32_t vtx, std::vector<Bytes> &o, std::vector<Bytes> &q) { const bool file = target.own_search <= 0 && target.goggles == RadioTarget{}.goggles && usual({plan->channel_mhz, vtx}); const BeaconPlan b = beacon_plan(vtx); const auto k = file ? beacons : make_link_beacons(b, cfg.threads); auto c = file ? cmds : make_commands(b);
-      if (k.size() != kBeacons || c.size() != cmds.size()) throw std::runtime_error("the beacons could not be made"); o.clear(); for (auto &p : k) o.push_back(wrap(p)); q.clear(); for (int step : {5, 3, 2}) { BeaconPlan h = b; h.mcs = step; std::vector<BeaconMessage> ms; for (int j = 0; j < 32; j++) ms.push_back(beacon_message(h, BeaconKind::Connected, kLoop + j, kLoop + j - 150)); const auto x = make_packets(h, ms, cfg.threads); if (x.size() != 32) throw std::runtime_error("the beacons could not be made"); for (auto &y : x) q.push_back(wrap(y)); } BeaconPlan b2 = b; b2.mcs = 2; auto c2 = make_commands(b2); if (c2.size() != cmds.size()) throw std::runtime_error("the beacons could not be made"); std::lock_guard l(cm); ready = std::move(c); ready2 = std::move(c2); };
+    auto prepare = [&](uint32_t vtx, std::vector<Bytes> &o, std::vector<Bytes> &q) { const bool file = target.own_search <= 0 && target.goggles == RadioTarget{}.goggles && usual({plan->channel_mhz, vtx}); const BeaconPlan b = beacon_plan(vtx); const auto k = file ? beacons : make_link_beacons(b, cfg.threads);
+      if (k.size() != kBeacons) throw std::runtime_error("the beacons could not be made"); o.clear(); for (auto &p : k) o.push_back(wrap(p)); q.clear(); for (int step : {5, 3, 2}) { BeaconPlan h = b; h.mcs = step; std::vector<BeaconMessage> ms; for (int j = 0; j < 32; j++) ms.push_back(beacon_message(h, BeaconKind::Connected, kLoop + j, kLoop + j - 150)); const auto x = make_packets(h, ms, cfg.threads); if (x.size() != 32) throw std::runtime_error("the beacons could not be made"); for (auto &y : x) q.push_back(wrap(y)); } std::lock_guard l(cm); linkset = true; };
     if (!target.bind) prepare(target.vtx, PK, PQ);
     wsdr::OpenOpts oo; oo.pid = wsdr::kPid8812eu; oo.channel = wifi_primary(plan->wifi_centre_mhz); oo.bw = 40; oo.offset = 1; oo.thermal_track = false; oo.sys_fd = fd; wsdr::Session s(lg);
     if (oo.bw != 40 || oo.offset != 1 || !tuning_allowed(wifi_centre(oo.channel))) throw std::runtime_error("this frequency is not allowed, nothing was sent");
@@ -311,7 +331,7 @@ void Engine::Impl::radio(int fd) {
       // Sometimes the VTX keeps answering (BPSK) and never goes to video; it lets go 2 s after our last searching beacon. Normally video comes 1.2 to 1.6 s after the start.
       if (sl - f0 <= 250) nbpsk = nvid = 0; else if (sl - f0 > 420 && sl - f0 < 840 && quick && nowms() - lastok > 1200 && nbpsk >= 30 && nvid * 4 < nbpsk) { f0 = sl + 100; first = f0; cs = -1; relinks++; nbpsk = nvid = 0; log("the VTX answers but sends no video, linking again"); continue; }
       const int64_t i = sl - f0; if (i >= kDivFrom && (i - kDivFrom) % kDiv) continue;
-      std::shared_ptr<Cmd> cc; bool gaveup = false; { std::lock_guard l(cm); cc = cmd; if (cc && i >= kLoop + 64 && (i - kLoop) % 32 == 0 && cs < 0) { if (cc->tries >= 12) { cmd.reset(); cc.reset(); gaveup = true; } else { cc->tries++; cs = i; } } }
+      std::shared_ptr<Cmd> cc; bool gaveup = false; { std::lock_guard l(cm); cc = cmd; if (cc && i >= kLoop + 64 && (i - kLoop) % 32 == 0 && cs < 0) { if (cc->tries >= (cc->quiet ? 2 : 12)) { gaveup = !cc->quiet; cmd.reset(); cc.reset(); } else { cc->tries++; cs = i; } } }
       if (gaveup) { std::lock_guard l(sm); cmdstate = "failed"; }
       const size_t ck = cs >= 0 ? size_t(i - cs) / 3 : 0; const bool isc = cs >= 0 && cc && (i - cs) % 3 == 0 && ck < cc->pk.size(); if (cs >= 0 && !isc) cs = -1;
       const Bytes c = isc ? wrap(cc->pk[ck]) : Bytes{}; const int ev = ask_every, lo = ask_low; const size_t at = size_t((i - kLoop) & 31); int up = i >= kLoop + 32 ? ask_base == 3 ? 32 : ask_base == 2 ? 64 : -1 : -1; if (!isc && i >= kLoop && ev > 0) { const int k = int(asked++ % unsigned(ev)); if (k == 0) up = ask_base == 3 ? -1 : 0; else if (k == 1 && lo) up = lo == 3 ? 32 : 64; }   /* above 3 comes 4 = PK, above 4 comes 5 */   /* up, then down: always in this order, so that the VTX never counts to a real change */
@@ -357,7 +377,11 @@ void Engine::ask(int every, int low, int base) { p->ask_base = base == 3 || base
 std::vector<uint16_t> Engine::osd(int known) { return p->osd.screen(known); }
 bool Engine::command(const std::string &name) {
   { std::lock_guard l(p->sm); if (p->state != "linking" || (p->bind != Impl::kOff && p->bind != Impl::kFound)) return false; }                // a replay has nobody to answer
-  { std::lock_guard l(p->cm); auto &r = p->ask_base == 2 ? p->ready2 : p->ready; const auto it = r.find(name); if (it == r.end() || p->cmd) return false; p->cmd = std::make_shared<Impl::Cmd>(it->second); } std::lock_guard l(p->sm); p->cmdname = name; p->cmdstate = "sending"; return true; }
+  auto k = std::make_shared<Impl::Cmd>(); if (!Impl::request(name, p->cseq++ % 60000 + 1, *k)) return false;
+  { std::lock_guard l(p->cm); if (!p->linkset || (p->cmd && !p->cmd->quiet)) return false; }
+  Bytes u{uint8_t(0x20), uint8_t(k->mid)}; for (size_t i = 0; i + 1 < k->req.size(); i += 2) u.push_back(uint8_t(std::stoi(k->req.substr(i, 2), nullptr, 16)));   /* req is hex text */ if (!p->pack(*k, u)) return false;
+  { std::lock_guard l(p->cm); if (!p->linkset || (p->cmd && !p->cmd->quiet)) return false; p->cmd = k; }
+  std::lock_guard l(p->sm); p->cmdname = name; p->cmdstate = "sending"; return true; }
 std::string Engine::status() {
   Impl &e = *p; std::lock_guard l(e.sm); const int64_t t = nowms(); if (e.lt == 0 || t - e.lt > 900) { const float d = e.lt ? float(t - e.lt) / 1000 : 0; if (d > 0) { e.mbit = float(e.nbytes - e.lb) * 8e-6f / d; e.recs = float(e.nrec - e.lr) / d; e.fps = float(e.npics - e.lp) / d; e.caps = float(e.nshot - e.ls) / d; } e.lt = t; e.lb = e.nbytes; e.lr = e.nrec; e.lp = e.npics; e.ls = e.nshot; }
   auto esc = [](const std::string &s) { std::string r; for (char c : s) if (c == '"' || c == '\\') { r += '\\'; r += c; } else r += uint8_t(c) < 32 ? ' ' : c; return r; };

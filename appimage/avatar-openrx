@@ -2,11 +2,11 @@
 # Starts the receiver from the AppImage: menu, or  avatar-openrx watch | bind | permission | live OPTIONS
 H=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd); L=$H/usr/bin/live; A=$H/usr/share/avatar-openrx
 C=${XDG_CONFIG_HOME:-$HOME/.config}/avatar-openrx; F=$C/settings; mkdir -p "$C"
-CHANNEL=5839 VTX="" GOGGLES="" POWER=0 MORE=0
+CHANNEL=5839 VTX="" GOGGLES="" POWER=0 MORE=0 RECORD=0
 while IFS='=' read -r k v; do case $k in
   CHANNEL) [[ $v =~ ^[0-9]{4}$ ]] && CHANNEL=$v;; VTX) [[ $v =~ ^[0-9a-f]{8}$ ]] && VTX=$v;; GOGGLES) [[ $v =~ ^[0-9a-f]{8}$ ]] && GOGGLES=$v;;
-  POWER) [[ $v =~ ^[0-9]{1,2}$ ]] && POWER=$v;; MORE) [[ $v =~ ^[01]$ ]] && MORE=$v;; esac; done < <(cat "$F" 2>/dev/null)
-save() { printf '%s\n' "CHANNEL=$CHANNEL" "VTX=$VTX" "GOGGLES=$GOGGLES" "POWER=$POWER" "MORE=$MORE" > "$F"; }
+  RECORD) [[ $v =~ ^[01]$ ]] && RECORD=$v;; POWER) [[ $v =~ ^[0-9]{1,2}$ ]] && POWER=$v;; MORE) [[ $v =~ ^[01]$ ]] && MORE=$v;; esac; done < <(cat "$F" 2>/dev/null)
+save() { printf '%s\n' "CHANNEL=$CHANNEL" "VTX=$VTX" "GOGGLES=$GOGGLES" "POWER=$POWER" "MORE=$MORE" "RECORD=$RECORD" > "$F"; }
 [ -n "$GOGGLES" ] || { GOGGLES=19$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n'); save; }
 if [ "$1" = live ]; then shift; exec "$L" "$@"; fi
 if [ $# = 0 ] && [ ! -t 0 ]; then                                    # double click: needs a terminal
@@ -30,20 +30,39 @@ player() {   # the player must see the system's own libraries
 sending() { echo "THIS TRANSMITS. VTX: antenna and fan on, goggles off. Check your local rules."; echo "The adapter needs about 40 s to start. Ctrl-C stops."; }
 watch() {
   [ -n "$VTX" ] || { echo "Bind a VTX first."; return 1; }; ready || return 1; sending; opts
-  "$L" "${O[@]}" -v "$VTX" "$A" - 2> >(tee "$C/last.log" | grep --line-buffered -E "^LOG (state|problem|picture|no blocks)") | player; }
+  if [ "$RECORD" = 1 ]; then d=$(xdg-user-dir VIDEOS 2>/dev/null); [ -d "$d" ] || d=$HOME; r=$d/avatar-$(date +%Y%m%d-%H%M%S); O+=(-r "$r"); echo "Recording to $r.mkv"; fi
+  if [ -t 0 ]; then O+=(-i); echo "VTX settings while watching: type them here, for example 4:7 (sharpness 7). 'avatar-openrx settings' lists them."; fi
+  "$L" "${O[@]}" -v "$VTX" "$A" - 2> >(tee "$C/last.log" | grep --line-buffered -E "^(command|RECORD|LOG (state|problem|picture|no blocks|command|the VTX announces))" >&2) | player; }
 bind() {
   ready || return 1; sending; echo "Put the VTX in bind mode with its button now. It will then no longer answer its goggles until you bind them again."; opts
   "$L" "${O[@]}" -b -t 230 "$A" /dev/null 2> >(tee "$C/last.log" | grep --line-buffered -E "^(BOUND|LOG (state|bind|problem))") & p=$!; trap 'kill -INT $p' INT
   while kill -0 $p 2>/dev/null; do id=$(sed -n 's/^BOUND \([0-9a-f]\{8\}\).*/\1/p' "$C/last.log" 2>/dev/null | tail -1); [ -n "$id" ] && { VTX=$id; save; echo "Bound to VTX $VTX. You can watch now."; sleep 8; kill -INT $p; break; }; sleep 1; done
   wait $p; trap - INT; [ -n "$id" ] || echo "Not bound. Details: $C/last.log"; }
-case ${1:-menu} in watch) watch; exit;; bind) bind; exit;; permission) permission; exit;; menu) ;; *) echo "avatar-openrx [watch | bind | permission | live OPTIONS]"; exit 2;; esac
+settings() { cat <<'E'
+VTX settings, NAME:VALUE. The VTX keeps them. We cannot read its present values.
+  res:720:60  res:720:100  res:1080:60  res:1080:100   picture size and frames a second
+  txp:10  19  21  23  24     VTX power 25, 200, 350, 500, 700 mW (small VTXs limit it; check your local rules)
+  standby:1  0               low power until armed: on, off (off: needs cooling)
+  1:0..2    scene day, race, night            2:-10 -7 -3 0 3 7 10  exposure, tenths of EV
+  3:1..10   saturation                        4:1..10   sharpness
+  5:0       white balance automatic, or 5:3000..7500 kelvin
+  6:0 180   rotation                          7:0..2    4:3, 16:9, 4:3 full
+  19:0      shutter automatic, or 60 80 100 120 160 200 240 320 400 500 640 800 1000 1250 1600 2000 2500 3200 4000 5000 6400 8000 (1/x s)
+  29:0 1    ISO mode: highest, fixed          20:0      ISO automatic, or 100 200 400 800 1600 3200 6400 8000 10000 12800 16000 20000 25600 51200
+            (shutter and ISO: the V2 1S stores them, but the picture does not change)
+  27:0..3   3D noise reduction off..high      28:0..3   2D noise reduction off..high
+  31:0 1    anti-flicker
+The VTX's own recording: 9:0 start, 10:0 stop, 11:0 1 overwrite old files, 22:5 10 30 255 minutes a file, 21:0 1 stabilisation, 25:1..10 saturation, 26:1..10 sharpness
+E
+}
+case ${1:-menu} in settings) settings; exit;; watch) watch; exit;; bind) bind; exit;; permission) permission; exit;; menu) ;; *) echo "avatar-openrx [watch | bind | settings | permission | live OPTIONS]"; exit 2;; esac
 while :; do
-  echo; echo "AVATAR-OPENRX   channel $CHANNEL   VTX ${VTX:-none}   our ID $GOGGLES   power $POWER of 72   more video $MORE"
-  echo " 1 watch   2 bind a VTX   3 channel   4 adapter power   5 more video data (experimental)   6 IDs   7 USB permission   q quit"; read -rp "> " a || exit
+  echo; echo "AVATAR-OPENRX   channel $CHANNEL   VTX ${VTX:-none}   our ID $GOGGLES   power $POWER of 72   more video $MORE   record $RECORD"
+  echo " 1 watch   2 bind a VTX   3 channel   4 adapter power   5 more video data (experimental)   6 IDs   7 USB permission   8 record what you watch   9 list of VTX settings   q quit"; read -rp "> " a || exit
   case $a in
     1) watch;; 2) bind;; 7) permission;; q) exit;;
     3) "$L" -l; read -rp "Channel in MHz: " v; "$L" -l | grep -q "^$v " && CHANNEL=$v || echo "Not in the list.";;
     4) read -rp "Power 0-72 (0.25 dB a step, 0 = lowest): " v; [[ $v =~ ^[0-9]{1,2}$ ]] && [ "$v" -le 72 ] && POWER=$((10#$v)) || echo "Not changed.";;
-    5) MORE=$((1 - MORE));;
+    5) MORE=$((1 - MORE));; 8) RECORD=$((1 - RECORD));; 9) settings;;
     6) read -rp "Our goggles ID, 8 hex digits (empty: keep): " v; [[ $v =~ ^[0-9a-f]{8}$ ]] && GOGGLES=$v; read -rp "VTX ID, 8 hex digits (empty: keep): " v; [[ $v =~ ^[0-9a-f]{8}$ ]] && VTX=$v;;
   esac; save; done

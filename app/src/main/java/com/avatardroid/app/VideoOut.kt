@@ -18,6 +18,7 @@ class VideoOut : Native.Sink {
     @Volatile private var surface: Surface? = null
     private var thread: Thread? = null
     val shown = AtomicInteger()
+    @Volatile var recorder: Recorder? = null
     val restarts = AtomicInteger()
     @Volatile var decoder = ""
         private set
@@ -29,6 +30,7 @@ class VideoOut : Native.Sink {
     override fun onPicture(data: ByteArray, key: Boolean, config: Boolean) {
         if (config) { queue.clear(); csd = data; return }        // what waits is of the stream before
         val sets = csd ?: return
+        recorder?.picture(data, key, sets)
         if (!queue.offer(Unit(data, key, sets))) { queue.clear(); needKey = true }   // the decoder is behind: catch up at a key frame
     }
 

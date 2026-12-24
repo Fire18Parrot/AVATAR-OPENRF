@@ -90,7 +90,29 @@ Input is 20 MS/s, one 64-bit word per sample, each value 12 bits signed: antenna
 2. The data is an HEVC stream, Annex B, cut anywhere. `Pictures` collects whole pictures, `hevc_fill.h` fills lost parts so that decoders do not stop.
 3. `rec.user` holds messages in front of the video: telemetry (`telemetry.h`) and the flight controller's OSD (`osd.h`).
 
-## 6. Suggested order
+## 6. Settings of the VTX
+
+A command is split into pieces of up to 10 bytes. Each piece is an element of the beacon (byte 25 on; first byte = length << 2), sent in every third slot of the 32-slot loop. The VTX puts them together again.
+
+```
+FF 5A 0F  length(2)  sum of these 5 bytes  | payload |  sum of the payload(2)          all little-endian
+payload = 20, message, FF 5A 00, command, sequence(2), length(4), sum of these 10 bytes, sum of the data(2), data
+```
+
+| Message | Command | Data | Answer (message in `rec.user`) |
+|---|---|---|---|
+| 1C camera | 1-31, see `request()` in `engine.cpp` | value, 4 bytes | exact copy |
+| 1C camera | 08 picture size | 0, width(2), height(2), frames a second | exact copy, then the size message below |
+| 0D system | 04, data starts with 35 | power (value + 4 = dBm), 0 = not automatic | same header, data `35 00` |
+| 0D system | 04, data starts with 61 | 0 = standby until armed, 1 = full power at once | same header, data `61 00` |
+
+Send a command until its answer comes, usually 1 to 7 times.
+
+**After a change of size** the VTX sends a message that starts with `04`: width at byte 9, height at 13, frames a second at 17 (4 bytes each) and a number in the last 4 bytes. It sends no video until it gets the payload `08` + that number back, in the outer frame only. `new_size()` in `engine.cpp` does this.
+
+The VTX does not check values and stores them for good. Keep to the list in `request()`.
+
+## 7. Suggested order
 
 1. **Decode a recording.** `decode_file` (`native/tools`) reads a file in the format above, `replay` makes video from it.
 2. **Receive only.** Let the real goggles run the link, record a second of your channel, and decode it. Now tuning, level and sample format are right.
@@ -107,7 +129,7 @@ If it does not work:
 | A bare carrier | the link was disturbed: be silent for 2.4 s |
 | On the air, nothing decodes, also with this project's own program | the VTX is stuck: power it off and on |
 
-## 7. RTL8812BU
+## 8. RTL8812BU
 
 A likely next adapter. [wifi-sdr](https://github.com/snokvist/wifi-sdr) measured 40 MS/s from both antennas without gaps on USB 3, enough for complete blocks. What is missing:
 - sending in step with receiving: `framelocktx8822c.S` does this on the RTL8812EU and has no version for the BU's 8822B chip
