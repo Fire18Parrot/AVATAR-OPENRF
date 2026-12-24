@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=AVATAR-OPENRX
+Comment=Watch an Avatar VTX with an RTL8812EU adapter
+Exec=avatar-openrx
+Icon=avatar-openrx
+Categories=AudioVideo;Video;
+Terminal=false

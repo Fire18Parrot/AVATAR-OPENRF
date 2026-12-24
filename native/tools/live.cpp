@@ -54,7 +54,7 @@ int main(int c, char **v) {
     default: std::fprintf(stderr, "live [-c MHz] [-v ID] [-g ID] [-b] [-S step] [-s 0|1] [-t seconds] [-x command] [-i] [-d device] [-q] [-l] assets-folder out.hevc|fifo|-\n"); return 2; }
   if (c - optind != 2) { std::fprintf(stderr, "live [-c MHz] [-v ID] [-g ID] [-b] [-S step] [-s 0|1] [-t seconds] [-x command] [-i] [-d device] [-q] [-l] assets-folder out.hevc|fifo|-\n"); return 2; }
   const std::string a = v[optind]; Out o; o.path = v[optind + 1]; int fd = -1; if (!dev.empty() && (fd = open(dev.c_str(), O_RDWR)) < 0) { std::perror("adapter"); return 1; }
-  std::signal(SIGINT, [](int) { g_stop = true; }); std::signal(SIGTERM, [](int) { g_stop = true; }); std::signal(SIGPIPE, SIG_IGN); std::atomic<int> n{0}; FILE *say = stderr;
+  std::signal(SIGINT, [](int) { g_stop = true; }); std::signal(SIGTERM, [](int) { g_stop = true; }); std::signal(SIGHUP, [](int) { g_stop = true; }); std::signal(SIGPIPE, SIG_IGN); std::atomic<int> n{0}; FILE *say = stderr;
   int code = 0; { avrx::Engine e({a + "/tables.bin", a + "/beacons.bin", a + "/commands.bin", 4}, {[&](const uint8_t *d, size_t l, bool key, bool conf) { o.put(d, l, key, conf); n += !conf; }, [&](const std::string &s) { std::fprintf(say, "LOG %s\n", s.c_str()); }});
     e.quality(more); if (!e.start_radio(fd, t)) { std::fprintf(stderr, "%s\n", field(e.status(), "error").c_str()); return 1; } o.t = std::thread([&] { o.run(); });
     std::string s, was, cs; bool bound = false; const auto t0 = std::chrono::steady_clock::now();

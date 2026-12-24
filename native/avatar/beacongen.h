@@ -3,6 +3,7 @@
 // Every function may be called from any thread, keeps no state between calls and never throws: an empty result means bad arguments or no memory.
 #pragma once
 #include <array>
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -41,6 +42,8 @@ enum class BeaconKind { Search, SearchHeard, Handover, Connected };             
 BeaconMessage beacon_message(const BeaconPlan &, BeaconKind, int index, int arg = 0, const std::vector<uint8_t> &element = {});
 BeaconMessage with_channel_change(BeaconMessage, int new_channel_mhz, int countdown);                    // byte 7 bits 3-7, bytes 8-9: both change flags and the new channel
 std::vector<std::vector<uint8_t>> make_packets(const BeaconPlan &, const std::vector<BeaconMessage> &, int threads);
+// For radios that can send I/Q: the beacon itself at 5.6 MS/s, centred on 0 (send it at channel + 2.5 MHz). 5247 samples, 0.94 ms.
+std::vector<std::complex<float>> beacon_wave(const BeaconMessage &);
 // Packets one at a time while sending. The constructor does the work common to one beacon_off_hz (a few ms); after that any number of threads may call
 // packet() on the same object. IDs, channel and flags are in the message, so one object serves all steps of a bind on one channel.
 // Slot i: maker.packet(beacon_message(plan, BeaconKind::Search, i)), or (plan, BeaconKind::Connected, i, i - first_connected). i may be any number >= 0.

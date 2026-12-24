@@ -32,7 +32,10 @@ git clone --recursive https://github.com/Fire18Parrot/AVATAR-OPENRX
 cd AVATAR-OPENRX && ./build.sh          # ./build.sh x86_64 for the emulator
 ```
 
-## Linux PC
+## Linux AppImage
+Download `avatar-openrx-x86_64.AppImage` from the [releases](https://github.com/Fire18Parrot/AVATAR-OPENRX/releases), make it executable and start it: a terminal menu offers watching, binding, channel and power. Needs `mpv` or `ffplay`, a processor from about 2013 or newer (AVX2), and Ubuntu 22.04 or anything newer. The first time, choose "USB permission" once. It keeps its own goggles ID, so bind the VTX to it, or enter the IDs that the Android app shows. Build it yourself with `appimage/build.sh`.
+
+## Building for Linux
 Needs a C++20 compiler, CMake, pkg-config and libusb-1.0; `mpv` or `ffplay` to watch.
 ```
 cmake -S pc -B build-pc && cmake --build build-pc -j
@@ -46,6 +49,12 @@ You need write access to the USB device. The other options are at the top of `na
 - Between beacons the adapter captures raw samples in time with the VTX, using programs loaded into its chip (`native/fw`, sources in `third_party/wifi-sdr`).
 - `native/avatar/decoder.h` turns the samples into data: OFDM with 2048 carriers, QPSK, 16QAM or 64QAM, rate 1/2 LDPC. `hevc_fill.h` and `engine.cpp` make HEVC pictures from it.
 - The beacon also asks for a modulation. Normal mode asks for QPSK. With noise added to recordings, it could still be read at a signal about 15 dB weaker than 64QAM needs. This is a calculation, not a flight test.
+
+## Porting to another radio
+Want to use an SDR or another WiFi adapter? [docs/PORTING.md](docs/PORTING.md) explains what the radio must do, the timing, the beacon, the video signal, which files to reuse, and a step-by-step order. In short:
+1. Decode a recording with `decode_file`, then a recording from your own radio while the real goggles run the link.
+2. Send the beacon every 7.163 ms (every 21.5 ms once linked) at channel + 2.5 MHz: as I/Q samples (`beacon_iq`), or as WiFi packets if the radio can send nothing else.
+3. Capture between the beacons, keep the capture window on the burst, and give the samples to `decoder.h`.
 
 ## Thanks
 A big thank you to [MH1412](https://github.com/mh1412): the video decoder builds on their Artosyn reverse engineering, and they kindly agreed to it being published here.[^mh1412] Thanks also to the authors of [devourer](https://github.com/snokvist/devourer) and [wifi-sdr](https://github.com/snokvist/wifi-sdr), which make the adapter usable as a radio.

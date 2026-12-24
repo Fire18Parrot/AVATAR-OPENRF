@@ -1,0 +1,49 @@
+#!/bin/bash
+# Starts the receiver from the AppImage: menu, or  avatar-openrx watch | bind | permission | live OPTIONS
+H=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd); L=$H/usr/bin/live; A=$H/usr/share/avatar-openrx
+C=${XDG_CONFIG_HOME:-$HOME/.config}/avatar-openrx; F=$C/settings; mkdir -p "$C"
+CHANNEL=5839 VTX="" GOGGLES="" POWER=0 MORE=0
+while IFS='=' read -r k v; do case $k in
+  CHANNEL) [[ $v =~ ^[0-9]{4}$ ]] && CHANNEL=$v;; VTX) [[ $v =~ ^[0-9a-f]{8}$ ]] && VTX=$v;; GOGGLES) [[ $v =~ ^[0-9a-f]{8}$ ]] && GOGGLES=$v;;
+  POWER) [[ $v =~ ^[0-9]{1,2}$ ]] && POWER=$v;; MORE) [[ $v =~ ^[01]$ ]] && MORE=$v;; esac; done < <(cat "$F" 2>/dev/null)
+save() { printf '%s\n' "CHANNEL=$CHANNEL" "VTX=$VTX" "GOGGLES=$GOGGLES" "POWER=$POWER" "MORE=$MORE" > "$F"; }
+[ -n "$GOGGLES" ] || { GOGGLES=19$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n'); save; }
+if [ "$1" = live ]; then shift; exec "$L" "$@"; fi
+if [ $# = 0 ] && [ ! -t 0 ]; then                                    # double click: needs a terminal
+  me=${APPIMAGE:-$H/AppRun}
+  for t in x-terminal-emulator konsole gnome-terminal kgx xfce4-terminal alacritty kitty foot xterm; do command -v $t >/dev/null || continue
+    case $t in gnome-terminal|kgx) exec $t -- "$me" menu;; kitty|foot) exec $t "$me" menu;; *) exec $t -e "$me" menu;; esac; done
+  exit 1
+fi
+adapter() { for d in /sys/bus/usb/devices/*; do [ "$(cat "$d/idVendor" 2>/dev/null)$(cat "$d/idProduct" 2>/dev/null)" = 0bdaa81a ] && printf '/dev/bus/usb/%03d/%03d\n' "$(cat "$d/busnum")" "$(cat "$d/devnum")" && return; done; return 1; }
+permission() {
+  echo "This adds /etc/udev/rules.d/60-avatar-openrx.rules, so that logged-in users may use the RTL8812EU without root."; read -rp "Go on? [y/N] " a; [[ $a = [yY] ]] || return 1
+  r='SUBSYSTEM=="usb", ATTR{idVendor}=="0bda", ATTR{idProduct}=="a81a", TAG+="uaccess"'; s="printf '%s\n' '$r' > /etc/udev/rules.d/60-avatar-openrx.rules && udevadm control --reload"
+  if command -v pkexec >/dev/null; then pkexec sh -c "$s"; else sudo sh -c "$s"; fi && echo "Done. Unplug the adapter and plug it in again."
+}
+ready() { local d; d=$(adapter) || { echo "No RTL8812EU adapter found (USB ID 0bda:a81a)."; return 1; }; [ -w "$d" ] || { echo "No permission to use the adapter ($d)."; permission; return 1; }; }
+O=(); opts() { O=(-q -c "$CHANNEL" -g "$GOGGLES" -p "$POWER"); [ "$MORE" = 1 ] && O+=(-m); }
+player() {   # the player must see the system's own libraries
+  if command -v mpv >/dev/null; then mpv --no-config --msg-level=all=error --title="Avatar VTX" --profile=low-latency --untimed --no-cache --vd-lavc-threads=1 --vd-lavc-o=flags=+output_corrupt --demuxer=lavf --demuxer-lavf-format=hevc --demuxer-lavf-probesize=32768 -
+  elif command -v ffplay >/dev/null; then ffplay -loglevel error -window_title "Avatar VTX" -fflags nobuffer -flags low_delay -f hevc -i -
+  else echo "Install mpv or ffplay (ffmpeg) to see the picture." >&2; cat >/dev/null; fi; }
+sending() { echo "THIS TRANSMITS. VTX: antenna and fan on, goggles off. Check your local rules."; echo "The adapter needs about 40 s to start. Ctrl-C stops."; }
+watch() {
+  [ -n "$VTX" ] || { echo "Bind a VTX first."; return 1; }; ready || return 1; sending; opts
+  "$L" "${O[@]}" -v "$VTX" "$A" - 2> >(tee "$C/last.log" | grep --line-buffered -E "^LOG (state|problem|picture|no blocks)") | player; }
+bind() {
+  ready || return 1; sending; echo "Put the VTX in bind mode with its button now. It will then no longer answer its goggles until you bind them again."; opts
+  "$L" "${O[@]}" -b -t 230 "$A" /dev/null 2> >(tee "$C/last.log" | grep --line-buffered -E "^(BOUND|LOG (state|bind|problem))") & p=$!; trap 'kill -INT $p' INT
+  while kill -0 $p 2>/dev/null; do id=$(sed -n 's/^BOUND \([0-9a-f]\{8\}\).*/\1/p' "$C/last.log" 2>/dev/null | tail -1); [ -n "$id" ] && { VTX=$id; save; echo "Bound to VTX $VTX. You can watch now."; sleep 8; kill -INT $p; break; }; sleep 1; done
+  wait $p; trap - INT; [ -n "$id" ] || echo "Not bound. Details: $C/last.log"; }
+case ${1:-menu} in watch) watch; exit;; bind) bind; exit;; permission) permission; exit;; menu) ;; *) echo "avatar-openrx [watch | bind | permission | live OPTIONS]"; exit 2;; esac
+while :; do
+  echo; echo "AVATAR-OPENRX   channel $CHANNEL   VTX ${VTX:-none}   our ID $GOGGLES   power $POWER of 72   more video $MORE"
+  echo " 1 watch   2 bind a VTX   3 channel   4 adapter power   5 more video data (experimental)   6 IDs   7 USB permission   q quit"; read -rp "> " a || exit
+  case $a in
+    1) watch;; 2) bind;; 7) permission;; q) exit;;
+    3) "$L" -l; read -rp "Channel in MHz: " v; "$L" -l | grep -q "^$v " && CHANNEL=$v || echo "Not in the list.";;
+    4) read -rp "Power 0-72 (0.25 dB a step, 0 = lowest): " v; [[ $v =~ ^[0-9]{1,2}$ ]] && [ "$v" -le 72 ] && POWER=$((10#$v)) || echo "Not changed.";;
+    5) MORE=$((1 - MORE));;
+    6) read -rp "Our goggles ID, 8 hex digits (empty: keep): " v; [[ $v =~ ^[0-9a-f]{8}$ ]] && GOGGLES=$v; read -rp "VTX ID, 8 hex digits (empty: keep): " v; [[ $v =~ ^[0-9a-f]{8}$ ]] && VTX=$v;;
+  esac; save; done

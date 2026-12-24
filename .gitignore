@@ -1,5 +1,7 @@
 build/
 build-pc/
+build-appimage/
+*.AppImage
 .gradle/
 .kotlin/
 .cxx/

@@ -138,14 +138,17 @@ struct Maker {
     for (int n = 2; n <= 512; n *= 2) for (int s = 0; s < 512; s += n) for (int k = 0; k < n / 2; k++) { const Cx u = x[s + k], v = x[s + k + n / 2] * F.tw[k * (512 / n)]; x[s + k] = u + v; x[s + k + n / 2] = u - v; }
     std::copy(x + 448, x + 512, out); std::copy(x, x + 512, out + 64);
   }
-  std::vector<uint8_t> packet(const BeaconMessage &m) const {
+  std::vector<Cx> wave(const BeaconMessage &m) const {                                             // the beacon itself, 5.6 MS/s, centre 0
     // message -> 576 coded bits -> 6 x 432 data bits
     bool c[576], neg[432]; for (int k = 0; k < 288; k++) c[k] = (m[size_t(k / 8)] ^ gen::kWhite[k / 8]) >> (7 - k % 8) & 1;
     uint32_t iw[12]{}; for (int k = 0; k < 288; k++) iw[k / 24] |= uint32_t(c[k]) << (k % 24);
     for (int i = 0; i < 12; i++) for (int r = 0; r < 24; r++) { uint32_t s = 0; for (int j = 0; j < 12; j++) { const uint32_t g = gen::kParity[12 * i + j]; s ^= iw[j] & ((g << r | g >> (24 - r)) & 0xffffff); } c[288 + 24 * i + r] = std::popcount(s) & 1; }
     std::vector<Cx> w = head; w.resize(kLen);
     for (int k = 0; k < 6; k++) { for (int q = 0; q < 432; q++) { const int v = gen::kMap[432 * k + q]; neg[q] = v & 32768 ? v & 1 : c[v & 1023] ^ (v >> 10 & 1); } symbol(neg, k + 1, &w[size_t(kLead + (3 + k) * kSym)]); }
-    double e = power; for (size_t k = head.size(); k < w.size(); k++) e += w[k].r * w[k].r + w[k].i * w[k].i;
+    return w;
+  }
+  std::vector<uint8_t> packet(const BeaconMessage &m) const {
+    const std::vector<Cx> w = wave(m); double e = power; for (size_t k = head.size(); k < w.size(); k++) e += w[k].r * w[k].r + w[k].i * w[k].i;
     const double g = kLevel / std::sqrt(e / kLen) * std::sqrt(42.);
     std::vector<uint8_t> out(kBeaconBytes, 0); uint8_t point[kCar]{}, past = 0;
     for (int s = 0; s < kSyms; s++) {
@@ -220,5 +223,8 @@ std::vector<std::vector<uint8_t>> make_change_beacons(const BeaconPlan &p, int m
 std::vector<uint8_t> make_command_beacon(const BeaconPlan &p, int index, const std::vector<uint8_t> &element, int threads) {
   if (index < 0 || element.size() > 11) return {};
   try { auto r = make_packets(p, {beacon_message(p, BeaconKind::Connected, index, std::max(0, index - 150), element)}, threads); return r.empty() ? std::vector<uint8_t>{} : std::move(r[0]); } catch (...) { return {}; }
+}
+std::vector<std::complex<float>> beacon_wave(const BeaconMessage &m) {
+  try { static const Maker mk(11.5e6); if (!m[2]) return {}; std::vector<std::complex<float>> o; for (Cx v : mk.wave(m)) o.emplace_back(float(v.r), float(v.i)); return o; } catch (...) { return {}; }
 }
 }  // namespace avrx
