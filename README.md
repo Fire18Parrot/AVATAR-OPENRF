@@ -10,7 +10,8 @@ Open receiver for Walksnail Avatar video transmitters: watch the picture on an A
 ## What works
 | | |
 |---|---|
-| Adapter | RTL8812EU only (USB ID 0bda:a81a). The RTL8812BU is not supported yet: it needs its own on-chip timing program |
+| Second adapter (Linux) | an RTL8822CU (0bda:c82c) as an extra receiver, see below. RTL8812CU (0bda:c812) or a second RTL8812EU should work too, but are untested |
+| Adapter | RTL8812EU (USB ID 0bda:a81a) for sending and receiving. The RTL8812BU is not supported yet: it needs its own on-chip timing program |
 | VTX tested | Avatar V2 1S, Avatar V2 HD kit (single antenna) |
 | Phone tested | Poco F4 GT (arm64, Android 10 or later needed) |
 | Video | 720p60, 720p100, 1080p60, 1080p100; about 1.3 Mbit/s, or 3-4 Mbit/s with "More video data" (experimental) |
@@ -46,6 +47,13 @@ cd AVATAR-OPENRX && ./build.sh          # ./build.sh x86_64 for the emulator
 
 ## Linux AppImage
 Download `avatar-openrx-x86_64.AppImage` from the [releases](https://github.com/Fire18Parrot/AVATAR-OPENRX/releases), make it executable and start it: a terminal menu offers watching, recording, binding, channel and power. While watching, type VTX settings into the terminal, for example `res:1080:60`; `settings` lists them. Needs `mpv` or `ffplay`, a processor from about 2013 or newer (AVX2), and Ubuntu 22.04 or anything newer. The first time, choose "USB permission" once. It keeps its own goggles ID, so bind the VTX to it, or enter the IDs that the Android app shows. Build it yourself with `appimage/build.sh`.
+
+### Second adapter
+Menu item 10 (or `live -2`) uses another adapter as well. It only listens, and its blocks go into the same picture, so a block that one adapter loses can come from the other. Point their antennas differently for the best effect. In our test the picture stayed at 60 pictures a second while everything from the first adapter was thrown away. More range is likely, but not measured.
+- Choose "USB permission" in the menu again if you used an older version: the rule now covers the second adapter.
+- Its WiFi is off while you watch. Don't use the adapter that gives you internet.
+- If the first adapter fails to start, plug the two into ports that are not next to each other.
+- Start-up time can depend on the USB port: ours took 48 seconds on one port and 1 to 4 on another of the same PC.
 
 ## Building for Linux
 Needs a C++20 compiler, CMake, pkg-config and libusb-1.0; `mpv` or `ffplay` to watch.

@@ -124,7 +124,9 @@ public:
     const int ns = int(sym.size()); if (ns < 4) return R;
     struct Hyp { float s, p; int b, r, l; }; std::vector<Hyp> hy; float top = 0;
     const bool quick = lock_shift != 999 && misses < 8;                        // known shift: look beside it only after misses
-    const int b0 = lock_shift == 999 ? -18 : lock_shift - !quick, b1 = lock_shift == 999 ? 18 : lock_shift + !quick;
+    // Between two steps the measured rest jumps from one side to the other. The whole step that goes with it follows from the carrier of the last good capture.
+    const int at = quick && std::abs(carrier - lock_shift) < 1.5 ? int(std::lround(carrier - cfo * N / FS)) : lock_shift;
+    const int b0 = lock_shift == 999 ? -18 : at - !quick, b1 = lock_shift == 999 ? 18 : at + !quick;
     std::vector<std::array<float, ROWS>> M(ns);
     for (int l = 0; l < 2; l++) for (int b = b0; b <= b1; b++) {
       if ((layout >= 0 && l != layout) || (quick && l != last_l)) continue; l_ = l;
@@ -179,7 +181,7 @@ public:
       R.blocks.push_back(std::move(B));
     }
     if (kc) R.kurt = kn / kc;
-    bool good = false; for (auto &b : R.blocks) good |= b.ok; if (good) { misses = 0; last_l = l_; } else misses++;
+    bool good = false; for (auto &b : R.blocks) good |= b.ok; if (good) { misses = 0; last_l = l_; carrier = double(R.cfo) * N / FS; } else misses++;
     return R;
   }
 
@@ -194,6 +196,7 @@ private:
   float h[28][TAPS]; int sglo[NP]; float sgc[NP][9]; int mt;
   std::vector<cf> x[2]; std::vector<std::array<std::array<cf, N>, 2>> Y;
   Fft2048 fft; cf fo[N];
+  double carrier = 1e9;  // of the last good capture, in carrier steps
   int misses = 99, last_l = 1;
   int par = -1;   // active pilot comb of the row just equalised, -1 = both (one-antenna layout)
   float nl[ND]; cf s[ND]; std::vector<float> llr = std::vector<float>(12 * ND * 6); uint8_t bits[48][2304]; std::vector<int> gat[2];

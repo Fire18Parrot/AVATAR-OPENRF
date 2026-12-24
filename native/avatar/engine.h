@@ -16,7 +16,8 @@ struct EngineOut {
 };
 // What to receive. The default is the proven one. bind: vtx is ignored; the steps of bindflow.h run (60 s for an answer, 115 s for the steps after it), then the link of the new VTX follows.
 // bind_until: tests only, stop sending after step a..d.
-struct RadioTarget { int channel_mhz = 5839; uint32_t vtx = 0x1900a1b2; bool bind = false; char bind_until = 'e'; int own_search = -1; uint32_t goggles = 0x1900c3d4; };   // goggles: the ID we call ourselves; a VTX answers only the one it was bound with   // own_search: VTX ID in the searching beacons: 1 its own, 0 ffffffff, -1 as proven for the default (0), its own for others
+struct RadioTarget { int channel_mhz = 5839; uint32_t vtx = 0x1900a1b2; bool bind = false; char bind_until = 'e'; int own_search = -1; uint32_t goggles = 0x1900c3d4; bool second = false; };   // second: use another adapter, too, which only listens (PC)
+//   // goggles: the ID we call ourselves; a VTX answers only the one it was bound with   // own_search: VTX ID in the searching beacons: 1 its own, 0 ffffffff, -1 as proven for the default (0), its own for others
 class Engine {
 public:
   Engine(EngineConfig, EngineOut); ~Engine();
@@ -30,6 +31,7 @@ public:
   bool command(const std::string &name);
   std::vector<uint16_t> osd(int known);                        // the flight controller's OSD, see osd.h; empty if unchanged since version known (-1: always)
   std::string status();                                        // JSON. "bind": off, waiting, found (then "found":"<id>"), failed; with "bind_step" a..e, "bind_note" and "candidate". "problem": why there is no picture, "" if nothing is known to be wrong:
+                                                               // With a second adapter "rx2": its chip, "rx2_state", "rx2_blocks", "rx2_level", "rx2_evm", and of all blocks "had_both", "had_first", "had_second" (only that one), "had_none".
                                                                // "pics_dropped": pictures thrown away because the taker was too slow.
                                                                // no_signal, no_sync, modulation, no_decode, bandwidth_40, bandwidth_10, no_video
 private:
