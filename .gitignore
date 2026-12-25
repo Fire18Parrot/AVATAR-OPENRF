@@ -10,3 +10,4 @@ local.properties
 *.hevc
 *.u64
 __pycache__/
+build-appimage-stream/

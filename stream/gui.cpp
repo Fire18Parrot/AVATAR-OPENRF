@@ -17,6 +17,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMainWindow>
+#include <QMessageBox>
 #include <QMimeData>
 #include <QPainter>
 #include <QPainterPath>
@@ -34,6 +35,7 @@
 #include <csignal>
 #include <functional>
 #include <sys/prctl.h>
+#include <unistd.h>
 static constexpr int W = 1280, H = 720, SIZE = W * H * 3 / 2, FPS = 30, START_S = 40;
 static const char *kStyle = R"(
 QMainWindow, QWidget#side { background: #20282b; border: 0; }
@@ -113,8 +115,18 @@ public:
     if (binding_ || wantBind_) { wantBind_ = false; if (binding_ && tx_) ::kill(pid_t(tx_->processId()), SIGUSR2); binding_ = false; refresh(); return; }
     if (st_ == Off) start(); if (st_ == Starting) wantBind_ = true; else if (st_ == Waiting || st_ == Sending) sendBind(); refresh();
   }
+  bool allowed() {   // may we open the adapter? If not, offer to add the rule for it
+    const QDir d("/sys/bus/usb/devices"); auto rd = [&](const QString &p) { QFile f(p); return f.open(QIODevice::ReadOnly) ? QString::fromLatin1(f.readAll()).trimmed() : QString(); }; bool any = false;
+    for (const QString &e : d.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) { const QString p = d.filePath(e) + "/"; if (rd(p + "idVendor") != "0bda" || rd(p + "idProduct") != "a81a") continue; any = true;
+      if (!::access(QString("/dev/bus/usb/%1/%2").arg(rd(p + "busnum").toInt(), 3, 10, QChar('0')).arg(rd(p + "devnum").toInt(), 3, 10, QChar('0')).toLatin1(), W_OK)) return true; }
+    if (!any) { note_ = "No RTL8812EU adapter found. Plug it in and try again."; return false; }
+    if (QMessageBox::question(this, "Allow use of the adapter", "This adds the file /etc/udev/rules.d/60-avatar-openrx.rules, so that logged-in users may use the RTL8812EU, RTL8812CU and RTL8822CU without root. The system asks for an administrator's password. Go on?") != QMessageBox::Yes) { note_ = "No permission to use the adapter."; return false; }
+    auto *p = new QProcess(this); connect(p, &QProcess::errorOccurred, this, [this, p] { note_ = "pkexec is missing. The README shows the rule to add by hand."; p->deleteLater(); refresh(); }); connect(p, &QProcess::finished, this, [this, p](int c) { note_ = c ? "The rule was not added." : "Done. Unplug the adapter, plug it in again, then press Start."; p->deleteLater(); refresh(); });
+    p->start("pkexec", {"sh", "-c", QString("printf '%s\\n' '%1' > /etc/udev/rules.d/60-avatar-openrx.rules && udevadm control --reload").arg("SUBSYSTEM==\"usb\", ATTR{idVendor}==\"0bda\", ATTR{idProduct}==\"a81a|c812|c82c\", TAG+=\"uaccess\"")}); note_ = "Waiting for the password ..."; return false;
+  }
   void start() {
     note_.clear(); stats_.clear(); if (vtx_->text().size() != 8 || gog_->text().size() != 8) { note_ = "Enter both IDs first. Each has 8 characters, 0-9 and a-f."; (gog_->text().size() != 8 ? gog_ : vtx_)->setFocus(); refresh(); return; }
+    if (prog_.endsWith("avatar-stream-tx") && !allowed()) { refresh(); return; }
     if (!QFileInfo(prog_).isExecutable()) { note_ = "avatar-stream-tx is not built yet, see the README."; refresh(); return; }
     QFile f(conf_); QDir().mkpath(QFileInfo(conf_).path()); if (f.open(QIODevice::WriteOnly)) { f.setPermissions(QFile::ReadOwner | QFile::WriteOwner); f.write(QJsonDocument(QJsonObject{{"vtx", vtx_->text().toLower()}, {"goggles", gog_->text().toLower()}, {"temp", temp_->value()}}).toJson(QJsonDocument::Compact)); }
     tx_ = new QProcess(this); leash(tx_); tx_->setProcessChannelMode(QProcess::MergedChannels); auto e = QProcessEnvironment::systemEnvironment(); e.insert("FPS", QString::number(FPS)); e.insert("TEMP_C", QString::number(temp_->value())); tx_->setProcessEnvironment(e); line_.clear(); last_.clear(); st_ = Starting; since_.start(); binding_ = false; nframe_ = skipped_ = 0;

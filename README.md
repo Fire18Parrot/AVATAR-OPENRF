@@ -81,13 +81,22 @@ Needs a processor from about 2013 or newer (AVX2), and Ubuntu 22.04 or anything 
 
 Keep the real VTX switched off while you stream.
 
-**Use:** build it (next section; also needs x265 and FFTW, `fftw3f`), then
+**Download:** `avatar-stream-…-x86_64.AppImage` from the [releases](https://github.com/Fire18Parrot/AVATAR-OPENRF/releases). Make it executable and double-click it. The first time, press Start and allow use of the adapter, then plug the adapter in again. Enter the IDs of your own VTX and goggles (see below). With arguments it works like `stream/avatar-stream` below. It needs a processor with AVX2 and Ubuntu 22.04 or anything newer.
+
+**Or build it** (next section; also needs x265 and FFTW, `fftw3f`; tested with x265 4.4), then
 ```
 stream/avatar-stream ids VTX_ID GOGGLES_ID     # once; 8 hex digits each, of your own pair
 stream/avatar-stream                           # window: test card, picture, video, screen, binding
 stream/avatar-stream video.mp4 -t 60           # or without the window: a file or the word screen
 stream/avatar-stream video.mp4 -b              # bind first: start this, then press the bind button on the goggles
 ```
+**Finding your IDs:** goggles announce their own ID and, while linked, that of their VTX. Link your goggles with your VTX on 5839 MHz, then listen for 10 seconds. With the made-up IDs below nothing is sent:
+```
+stream/avatar-stream ids 1900a1b2 1900c3d4
+VERBOSE=1 stream/avatar-stream picture.png -t 10 | grep goggles     # "goggles GOGGLES_ID calls VTX_ID"
+```
+`calls ffffffff` means that the goggles are not linked. We checked this without a VTX, so only the goggles ID.
+
 The program runs `ffmpeg` for files. The screen needs Python with PyGObject, dbus and GStreamer's PipeWire plugin; your desktop asks which screen to share. The window needs Qt 6. The radio takes about 40 seconds to start; after that you can change the picture without stopping it. Settings from the environment: `KBIT` (1450), `FPS` (30), `TEMP_C`, the VTX temperature the goggles display (69.42 by default; they show 300 and above as 50).
 
 **How it works:** a WiFi adapter cannot send the VTX's signal directly. So the program computes, for every 7.163 ms frame, the data of one 64,980-byte WiFi packet whose waveform resembles the VTX's burst: 2048-carrier OFDM, BPSK, sent twice, LDPC coded. A program in the adapter's chip releases each packet at the right moment after the goggles' beacon. The video is H.265: a whole picture every second for the first 5 s, then one every 10 s and after each loss, and only the changes in between. It carries the VTX's own parameter sets, because the goggles refuse others, and a message that announces the picture format, without which their decoder never starts. After power-on the goggles listen only for the layout of a VTX with two antennas; the program answers in that layout until they switch to one antenna. `stream_test` runs the same path without sending. The tables come from `stream/tables`.

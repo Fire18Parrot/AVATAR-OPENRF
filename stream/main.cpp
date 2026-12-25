@@ -2,6 +2,7 @@
 // avatar-stream-tx: shows pictures on your own Walksnail Avatar goggles with an RTL8812EU, which takes the place of your own VTX (switched off). SENDS on 5839 MHz.
 // avatar-stream-tx -v VTX_ID -g GOGGLES_ID [-t SECONDS] [-p POWER] [-b] ASSETS < raw I420 pictures, 1280x720      (IDs: 8 hex digits; POWER 0 = lowest)
 // Settings from the environment: FPS (30), KBIT (1450), TEMP_C (VTX temperature the goggles show, below 300), ENC (encoder threads).
+#include <exception>
 #include <csignal>
 #include <algorithm>
 #include <array>
@@ -46,6 +47,10 @@ static size_t NB = 64980; constexpr double P5 = 35815.275;
 using Pk = std::vector<uint8_t>;
 static volatile sig_atomic_t gQuit = 0, gBind = 0;   // SIGINT, SIGTERM: stop; SIGUSR1: bind mode, SIGUSR2: back to normal
 int main(int argc, char **argv) {
+  std::set_terminate([] {   // say why instead of just aborting; the threads need no clean end
+    std::string w = "unknown error"; if (auto p = std::current_exception()) try { std::rethrow_exception(p); } catch (const std::exception &x) { w = x.what(); } catch (...) {}
+    if (w.find("busy") != std::string::npos) w = "The adapter is in use by another program."; std::printf("%s\n", w.c_str()); std::fflush(stdout); std::_Exit(3);
+  });
   uint32_t me = 0, gid = 0; double seconds = 1e9; int power = 0; std::string assets; bool bind = false; for (int i = 1; i < argc; i++) { const std::string a = argv[i]; const char *n = i + 1 < argc ? argv[i + 1] : ""; if (a == "-b") bind = true; else if (a == "-v") me = uint32_t(strtoul(n, nullptr, 16)), i++; else if (a == "-g") gid = uint32_t(strtoul(n, nullptr, 16)), i++; else if (a == "-t") seconds = atof(n), i++; else if (a == "-p") power = atoi(n), i++; else assets = a; }
   if (!me || !gid || assets.empty()) { std::puts("avatar-stream-tx -v VTX_ID -g GOGGLES_ID [-t SECONDS] [-p POWER] [-b] ASSETS < raw I420 1280x720"); return 2; }
   const char *mode = "VHT1SS_MCS3/80/SGI"; const int mhz = 5815, ch = 5839; const double alias = std::remainder((ch + 2.5 - mhz) * 1e6, 20e6); const bool calib = false, listen = false;   // the tables fit this one channel

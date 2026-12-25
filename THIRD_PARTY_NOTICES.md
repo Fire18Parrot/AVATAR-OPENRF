@@ -61,4 +61,4 @@ MIT License, by way of the repository above.
 - `stream/tables/reply.py` and the tables made with it use the same material by MH1412 as the receiver (pilots, carrier scrambling, bit order, data scrambler), with permission.
 - `parameter_sets.hevc` (the 88 bytes of video parameter sets), `headers.npz` and `answer_headers.npz` (header bits of bursts) and `status.bin` (one telemetry message) were recorded from our own VTX, because the goggles accept nothing else. They hold no picture.
 - `framelock_slot.h`, `slottx.S` and `slottx.h` are based on wifi-sdr, GPL-2.0-only.
-- Linked, not included: [x265](https://www.videolan.org/developers/x265.html) and [FFTW](https://www.fftw.org/), both GPL-2.0-or-later. Started as separate programs: FFmpeg, GStreamer.
+- [x265](https://github.com/Multicorewareinc/x265/tree/4.4) and [FFTW](https://www.fftw.org/), both GPL-2.0-or-later: linked, and included only in the AppImage of `avatar-stream` (x265 4.4 unmodified, built by `appimage/build-stream.sh`; FFTW from Ubuntu 22.04, source: `apt source fftw3`). That AppImage also holds Qt 6 as described above, but no FFmpeg. Started as separate programs: FFmpeg, GStreamer.
