@@ -53,6 +53,11 @@ if(STREAM_FOUND)
   add_executable(stream_test ${ROOT}/stream/test.cpp)          # the same video path, sends nothing
   target_link_libraries(stream_test PRIVATE PkgConfig::STREAM Threads::Threads)
   target_compile_options(avatar-stream-tx PRIVATE -O3 -march=${ARCH} -ffast-math -fno-finite-math-only -w)
+  if(Qt6_FOUND)
+    add_executable(avatar-stream-gui ${ROOT}/stream/gui.cpp)          # the window
+    target_link_libraries(avatar-stream-gui PRIVATE Qt6::Widgets)
+    target_compile_options(avatar-stream-gui PRIVATE -O2 -march=${ARCH} -w)
+  endif()
   target_compile_options(stream_test PRIVATE -O3 -march=${ARCH} -ffast-math -fno-finite-math-only -w)
 else()
   message(STATUS "x265 or fftw3f not found: without avatar-stream")

@@ -1,6 +1,6 @@
 # Porting the video link to another radio
 
-What a radio must do to replace the goggles, and which files to reuse. Everything here was measured on, or read from, an Avatar V2 1S and its goggles on 20 MHz channels, unless marked otherwise. Only use it with your own VTX, and check your local rules: a port transmits.
+What a radio must do to replace the goggles (sections 1 to 8) or the VTX (section 9), and which files to reuse. Everything here was measured on, or read from, an Avatar V2 1S and its goggles on 20 MHz channels, unless marked otherwise. Only use it with your own VTX, and check your local rules: a port transmits.
 
 ## 1. What the radio needs
 
@@ -136,3 +136,94 @@ A likely next adapter. [wifi-sdr](https://github.com/snokvist/wifi-sdr) measured
 - proof that the BU can send while it captures; nobody has tested this here
 - a host class in place of `FrameLock` in `framelock_tx.h`
 - the capture format differs: antenna B is in other bits (I 24-35, Q 36-47)
+
+## 9. The other direction: sending to the goggles
+
+`stream/` takes the place of the VTX. So far it runs on the RTL8812EU only, with one pair of V1 goggles, on 5839 MHz. This section is what another radio needs. Use it only with your own goggles and VTX, on a desk: it transmits continuously, and goggles that are linked to it show nothing else.
+
+### What the radio needs
+
+| | |
+|---|---|
+| Transmit | one burst of 5.33 ms (or its first 4 ms, see below) every 7.163 ms, about 19 MHz wide |
+| Receive | the goggles' beacon (section 3) in the gap, 5 MHz wide at channel + 2.5 MHz |
+| Turn-round | about 0.35 ms from the end of the beacon to the start of the burst |
+| Clock | the goggles are the master. This project keeps its bursts within about 1 us (rms) of the beacons; how much more the goggles allow was not measured |
+| Frequency | the real VTX sends within about 2 kHz of the goggles' own offset; correct yours from the beacon |
+
+### Timing of one period
+
+Counted from the start of the goggles' beacon, measured on a real pair:
+
+| us | |
+|---|---|
+| 0 | beacon starts |
+| 937 | beacon ends |
+| 1288 | start signal of the burst |
+| 1471 | header symbol 0 |
+| 6613 | end of the burst |
+| 7163 | next beacon |
+
+`SLOT=5190` in `main.cpp` is the same moment in the RTL8812EU's own clock, with its own delays. It means nothing on another radio: measure the gap on the air instead, 350.6 us from the end of the beacon to the start signal.
+
+### Radios that send I/Q samples (most SDRs)
+
+This is the easy way: skip the WiFi packet part (`fastpkt.h`'s solver) altogether. The signal is ready made:
+```
+build-pc/stream_test -iq link2 72 link2.cf32 stream/assets VTX_ID GOGGLES_ID
+ffmpeg ... -pix_fmt yuv420p -f rawvideo - | build-pc/stream_test -iq video 1000 video.cf32 stream/assets VTX_ID GOGGLES_ID
+```
+Each burst is 119,296 samples of 32-bit float I/Q at 22.4 MS/s, its centre is the channel. Kinds: `link`, `link2`, `bind`, `bind2`, `video`. Without IDs you get placeholders. In a program:
+```cpp
+Live live("stream/assets", "-", goggles, vtx);              // raw I420 from standard input
+live.iq = [](long n, auto &burst) { /* burst n, 115200 samples, without start signal */ };
+live.F.air(burst.data(), level, out);                       // adds the start signal: 119296 samples
+```
+`live.iq` is called from several threads, so sort by `n`; and call `live.take()` once a period, because it sets the pace. Resample if your radio cannot do 22.4 MS/s. The I/Q files were checked by calculation only (this project's receiver reads every kind back). **Nobody has sent them with an SDR yet.**
+
+### Radios that only send WiFi packets
+
+`FastPkt` finds the 64,980 bytes of one packet (80 MHz, VHT MCS3, short guard interval, 1 stream) whose waveform resembles the burst. The burst's centre lies 23.994 MHz above the packet's centre. The chip must:
+- send VHT80 MCS3 packets of that length, with BCC coding, and the payload unchanged
+- always use scrambler seed 71, or let you set it
+- send without waiting for a free channel, and release the packet at a set moment (`slottx.S` does that inside the 8822E)
+- let you capture the beacon between two packets (`framelock_slot.h`)
+
+A packet is 4 ms long, so it holds only the start signal, the header and blocks 0 to 2 of 4; the goggles accept that. Other seeds, rates or offsets need new tables: `stream/tables/mktab.py`.
+
+### Linking
+
+| Goggles' beacon | Send |
+|---|---|
+| searching, byte 15 = `06` (just switched on) | `link2`, the two-antenna layout. The goggles then change byte 15 to `03` |
+| searching, byte 15 = `03` | `link` |
+| pairing (byte 4, bit 0), nobody named | `bind2` or `bind`, by byte 15 in the same way (only `bind` has been tried on air). When the beacon names your VTX ID, be silent for 1.7 s, then go on with `link` |
+| state 3, your VTX ID, countdown (byte 5) at 0 | `video` |
+| nothing for 2 s | nothing, until you hear them again |
+
+In the two-antenna layout the second header symbol is inverted. Goggles that were just switched on do not answer without that.
+
+### Things that cost a lot of time
+
+- **Every record once, numbers always rising.** Goggles take a repeated record as new data.
+- **Headers in order, without gaps** (`burst.tab` has a loop of them). They seem to say whether a burst holds new data.
+- **The decoder starts only after the format message** (`04`, width, height, rate, a counter that differs from the last one).
+- **Only the VTX's own VPS, SPS and PPS** and its slice header layout are accepted. `video.h` rewrites x265's output to match. Without `rd=3` x265 leaves out transform skip, and the rewritten picture is wrong.
+- Beacon byte 0 tells which blocks the goggles could not read: bits 0-3, one per block. The first place to look when a link comes up without a picture.
+
+### Which files to reuse
+
+| File | Radio in it? |
+|---|---|
+| `burst.h` signal, `video.h` pictures to records, `bdec.h` reads the goggles' beacon | no |
+| `fastpkt.h` WiFi packets, `air()` start signal | no |
+| `gui.cpp` window; runs any program that takes the same arguments and prints the same lines (`--tx PROGRAM`) | no |
+| `main.cpp` linking and timing loop | yes: replace `FrameLock` and `send_packet` |
+| `slottx.S`, `framelock_slot.h` | RTL8812EU only |
+
+### Suggested order
+
+1. Receive the goggles' beacon and print it with `bdec.h`.
+2. Send `link` bursts into a dummy load and check centre, gap and level with a second receiver.
+3. Goggles on your desk, lowest power, real VTX off: send `link2`, then `link`. Success is state 3 with your VTX ID in the beacon.
+4. Send `video` and watch beacon byte 0.
