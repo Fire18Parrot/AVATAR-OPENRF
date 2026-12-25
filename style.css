@@ -54,6 +54,9 @@ th, td { text-align: left; vertical-align: top; padding: .7rem 0; border-top: 2p
 th { width: 8.5rem; padding-right: 1rem; }
 .shot img { width: 100%; max-width: 26rem; height: auto; justify-self: center; border: 10px solid var(--ink); border-radius: 26px; }
 
+.send { display: grid; grid-template-columns: 5fr 7fr; gap: 3rem clamp(2rem, 6vw, 6rem); align-items: center; padding-bottom: 0; }
+.send img { width: 100%; height: auto; border-radius: 6px; }
+
 .lead { font-size: 1.25rem; }
 .strip { overflow-x: auto; margin: 1.5rem 0 2rem; }
 .time { display: block; width: 100%; min-width: 44rem; height: auto; }
@@ -66,7 +69,7 @@ footer { background: var(--ink); color: #fff; padding: 2rem var(--pad); font-siz
 footer p { margin: 0; } footer a:hover { color: var(--tape); }
 
 @media (max-width: 860px) {
-  .hero, .warn, .two, .shot, .steps { grid-template-columns: 1fr; }
+  .hero, .warn, .two, .shot, .send, .steps { grid-template-columns: 1fr; }
   .shot { padding-top: 0; }
   .top nav { font-size: 1rem; }
 }
