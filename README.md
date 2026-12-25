@@ -75,7 +75,7 @@ Needs a processor from about 2013 or newer (AVX2), and Ubuntu 22.04 or anything 
 **What works:** tested with one pair of V1 goggles whose usual partner is a V2 1S. About 24 to 28 pictures a second arrive and the goggles report roughly 95 ms of delay.
 
 **What does not work yet:**
-- Binding goggles to the stream itself. For now it uses the IDs of a VTX and goggles that are already bound to each other.
+- Binding (`-b`) has been tried once, with goggles that already knew the VTX ID. Bind mode answers only the goggles whose ID you entered. The window has no switch for it yet.
 - About 6 % of the data is lost and is not sent again, so rows of the picture are sometimes torn. Small text is hard to read at 1.45 Mbit/s.
 - Only channel 5839 MHz, only 1280x720, no sound, no OSD.
 
@@ -86,6 +86,7 @@ Keep the real VTX switched off while you stream.
 stream/avatar-stream ids VTX_ID GOGGLES_ID     # once; 8 hex digits each, of your own pair
 stream/avatar-stream                           # window: picture, video or screen
 stream/avatar-stream video.mp4 -t 60           # or without the window: a file or the word screen
+stream/avatar-stream video.mp4 -b              # bind first: start this, then press the bind button on the goggles
 ```
 The program runs `ffmpeg` for files. The screen needs Python with PyGObject, dbus and GStreamer's PipeWire plugin; your desktop asks which screen to share. The window needs tkinter. Settings from the environment: `KBIT` (1450), `FPS` (30), `TEMP_C`, the VTX temperature the goggles display (69.42 by default; they show 300 and above as 50).
 

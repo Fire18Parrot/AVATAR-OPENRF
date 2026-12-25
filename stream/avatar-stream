@@ -19,11 +19,11 @@ def source(what):
     pic=what.lower().endswith(PIC); vf=f'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={FPS},format=yuv420p'
     return ['ffmpeg','-v','fatal','-nostdin']+(['-re','-loop','1','-framerate',FPS] if pic else ['-re','-stream_loop','-1'])+['-i',os.path.abspath(what),'-an','-vf',vf,'-f','rawvideo','-']
 class Run:
-    def __init__(s,what,seconds,say):
+    def __init__(s,what,seconds,say,bind=False):
         c=conf()
         if not TX: raise ValueError('avatar-stream-tx is not built yet, see README.')
         if 'vtx' not in c: raise ValueError('Enter the IDs of your VTX and goggles first.')
-        s.a=subprocess.Popen(source(what),stdout=subprocess.PIPE,env=dict(os.environ,FPS=FPS)); s.b=subprocess.Popen([TX,'-v',c['vtx'],'-g',c['goggles']]+(['-t',str(seconds)] if seconds else [])+[H+'/assets'],stdin=s.a.stdout,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,env=dict(os.environ,FPS=FPS)); s.a.stdout.close(); s.say=say; s.t=threading.Thread(target=s.read,daemon=True); s.t.start()
+        s.a=subprocess.Popen(source(what),stdout=subprocess.PIPE,env=dict(os.environ,FPS=FPS)); s.b=subprocess.Popen([TX,'-v',c['vtx'],'-g',c['goggles']]+(['-t',str(seconds)] if seconds else [])+(['-b'] if bind else [])+[H+'/assets'],stdin=s.a.stdout,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,env=dict(os.environ,FPS=FPS)); s.a.stdout.close(); s.say=say; s.t=threading.Thread(target=s.read,daemon=True); s.t.start()
     def read(s):
         last=''
         for l in s.b.stdout:
@@ -65,7 +65,7 @@ if __name__=='__main__':
         elif a[0] in ('-h','--help'): print(__doc__)
         elif a[0]=='ids': store(a[1],a[2]); print('stored')
         else:
-            t=float(a[a.index('-t')+1]) if '-t' in a else 0; r=Run(a[0],t,lambda s:print(s,flush=True))
+            t=float(a[a.index('-t')+1]) if '-t' in a else 0; r=Run(a[0],t,lambda s:print(s,flush=True),'-b' in a)
             try: r.t.join()
             except KeyboardInterrupt: r.stop(); r.t.join()
     except (ValueError,IndexError) as x: sys.exit(str(x) or __doc__)
