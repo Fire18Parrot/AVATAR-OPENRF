@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AVATAR-OPENRX: watch your Avatar VTX without the goggles</title>
+<title>AVATAR-OPENRF: watch your Avatar VTX without the goggles</title>
 <meta name="description" content="Open receiver for Walksnail Avatar video transmitters. Watch and record on an Android phone or a Linux PC with an RTL8812EU WiFi adapter.">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="preload" href="fonts/anybody.woff2" as="font" type="font/woff2" crossorigin>
@@ -11,12 +11,12 @@
 </head>
 <body>
 <header class="top">
-  <a class="name" href="#start"><img src="icon.svg" alt="" width="32" height="32">AVATAR-OPENRX</a>
+  <a class="name" href="#start"><img src="icon.svg" alt="" width="32" height="32">AVATAR-OPENRF</a>
   <nav aria-label="Page">
     <a href="#need">What you need</a>
     <a href="#settings">VTX settings</a>
     <a href="#how">How it works</a>
-    <a href="https://github.com/Fire18Parrot/AVATAR-OPENRX">Source code</a>
+    <a href="https://github.com/Fire18Parrot/AVATAR-OPENRF">Source code</a>
   </nav>
 </header>
 
@@ -26,10 +26,10 @@
     <h1>Your Avatar VTX, on your phone or PC</h1>
     <p>Watch and record a Walksnail Avatar video transmitter with the goggles off. All it takes is an RTL8812EU WiFi adapter and this free, open software.</p>
     <p class="get">
-      <a class="button" href="https://github.com/Fire18Parrot/AVATAR-OPENRX/releases/download/v0.4.1/avatar-openrx-0.4.1-arm64.apk">Download for Android</a>
-      <a class="button second" href="https://github.com/Fire18Parrot/AVATAR-OPENRX/releases/download/v0.4.1/avatar-openrx-0.4.1-x86_64.AppImage">Download for Linux</a>
+      <a class="button" href="https://github.com/Fire18Parrot/AVATAR-OPENRF/releases/download/v0.4.1/avatar-openrx-0.4.1-arm64.apk">Download for Android</a>
+      <a class="button second" href="https://github.com/Fire18Parrot/AVATAR-OPENRF/releases/download/v0.4.1/avatar-openrx-0.4.1-x86_64.AppImage">Download for Linux</a>
     </p>
-    <p class="small">Version 0.4.1, experimental. <a href="https://github.com/Fire18Parrot/AVATAR-OPENRX/releases">All releases and notes</a></p>
+    <p class="small">Version 0.4.1, experimental. <a href="https://github.com/Fire18Parrot/AVATAR-OPENRF/releases">All releases and notes</a></p>
   </div>
 
   <figure class="demo">
@@ -110,7 +110,7 @@
     <div><h3>Listen</h3><p>A small program inside the adapter’s chip captures raw radio samples at the moment the VTX sends. About 190 times a second.</p></div>
     <div><h3>Decode</h3><p>The phone or PC turns the samples into HEVC video: 1728 carriers, error correction, and repair of whatever got lost.</p></div>
   </div>
-  <p>Have another radio in mind? The <a href="https://github.com/Fire18Parrot/AVATAR-OPENRX/blob/main/docs/PORTING.md">porting guide</a> describes the timing, the beacon and the video signal, and which parts of the code you can reuse.</p>
+  <p>Have another radio in mind? The <a href="https://github.com/Fire18Parrot/AVATAR-OPENRF/blob/main/docs/PORTING.md">porting guide</a> describes the timing, the beacon and the video signal, and which parts of the code you can reuse.</p>
 </section>
 
 <section class="thanks">
@@ -122,7 +122,7 @@
 <footer>
   <p>Like it? You can <a href="https://ko-fi.com/cynyxaerospace">chip in €1 on Ko-fi</a>. The goal is €35 for an Ascent Lite Plus VTX. The software stays free either way.</p>
   <p>GPL-2.0, without any warranty. Not connected with Caddx, Walksnail or Artosyn; their names only say what this works with.</p>
-  <p><a href="https://github.com/Fire18Parrot/AVATAR-OPENRX/issues">Report a problem</a></p>
+  <p><a href="https://github.com/Fire18Parrot/AVATAR-OPENRF/issues">Report a problem</a></p>
 </footer>
 <script src="demo.js"></script>
 </body>
