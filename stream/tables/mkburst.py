@@ -16,4 +16,5 @@ with open(out,'wb') as o:
     o.write(i32(Q.UROW)); o.write(i32(Q.UCAR)); o.write(i32(Q.K[Q.POS[0]]%2048)); o.write(f32(Q.SG[0])); o.write(i32(Q.K[Q.DAT[0]]%2048)); o.write(f32(Q.SCR[0])); o.write(B.tobytes())
     for t in (32,33,34): o.write(i32([len(R[t])])); o.write(R[t])
     A=np.load(ha)['B'].astype(np.uint8); o.write(i32([len(A)])); o.write(A.tobytes())
+    k=Q.K[Q.POS[1]]; o.write(i32(k%2048)); o.write(f32(Q.SG[1])); o.write(i32(Q.K[Q.DAT[1]]%2048)); o.write(f32(Q.SCR[1]))   # two-antenna layout
 print(len(B),'headers, parameter sets',[len(R[t]) for t in (32,33,34)],os.path.getsize(out),'bytes')

@@ -28,7 +28,7 @@ class Run:
         last=''
         for l in s.b.stdout:
             l=l.strip()
-            if os.environ.get('VERBOSE'): print(l)
+            if os.environ.get('VERBOSE'): print(l,flush=True)
             if 'READY' in l: s.say('Waiting for the goggles ...')
             elif re.search(r's  VIDEO$',l): s.say('Connected, sending the picture')
             elif re.search(r's  silent$',l): s.say('Lost the goggles, waiting ...')
@@ -53,7 +53,7 @@ def window():
     tk.Label(w,text='Show on the goggles',font=('',11,'bold')).pack(anchor='w',pady=(8,4)); g=tk.Frame(w); g.pack(fill='x')
     for n,h in (('Picture ...',lambda:go(filedialog.askopenfilename(filetypes=[('Pictures',' '.join('*'+x for x in PIC)),('All files','*')]))),('Video ...',lambda:go(filedialog.askopenfilename(filetypes=[('Videos','*.mp4 *.mkv *.mov *.webm *.avi *.ts *.hevc'),('All files','*')]))),('Screen',lambda:go('screen')),('Stop',halt)): tk.Button(g,text=n,command=h,width=10).pack(side='left',padx=(0,8))
     tk.Label(w,textvariable=st,wraplength=480,justify='left').pack(anchor='w',pady=14)
-    tk.Label(w,text='Switch the real VTX off first. If the goggles were just switched on, link them to it once before that. The picture goes out unencrypted.',wraplength=480,justify='left',fg='#777').pack(anchor='w',side='bottom')
+    tk.Label(w,text='Switch the real VTX off first. The picture goes out unencrypted.',wraplength=480,justify='left',fg='#777').pack(anchor='w',side='bottom')
     def tick():
         while q: st.set(q.pop(0))
         w.after(200,tick)
