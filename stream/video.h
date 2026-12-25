@@ -35,6 +35,7 @@ struct Live {
     vps = B.ps[0]; sps = B.ps[1]; pps = B.ps[2]; if (cu == 16) { Bits r(sps.data(), sps.size()); r.u(16 + 4); const unsigned sub = r.u(3); r.u(1 + 96); r.ue(); r.ue(); r.ue(); r.ue(); const unsigned cw = r.u(1); r.ue(); r.ue(); r.ue(); r.u(1); r.ue(); r.ue(); r.ue(); const size_t at = r.p; if (sub || cw || r.u(6) != 0b100100) { std::puts("unexpected SPS"); std::exit(1); } Put w; w.b = r.b; for (int i = 0; i < 6; i++) { const size_t q = at + i; w.b[q >> 3] = uint8_t((w.b[q >> 3] & ~(0x80 >> (q & 7))) | ((0b010011 >> (5 - i) & 1) << (7 - (q & 7)))); } sps = w.b; std::vector<uint8_t> o; nal(o, sps); sps.assign(o.begin() + 4, o.end()); }
     fd = std::string(in) == "-" ? 0 : open(in, O_RDONLY); if (fd < 0) { std::perror(in); std::exit(1); } if (getenv("DUMPH")) dh = std::fopen(getenv("DUMPH"), "wb"); if (getenv("DUMPR")) dr = std::fopen(getenv("DUMPR"), "wb");
     std::ifstream sf(dir + "/status.bin", std::ios::binary); stat.assign(std::istreambuf_iterator<char>(sf), {});
+    B.NH = std::min(B.NH, env("HDRS", 40));   // all 40 recorded headers: with a shorter loop the goggles take every burst for a repeat and show nothing
     T.emplace_back([this] { encoder(); }); for (int i = 0; i < env("WORKERS", 4); i++) T.emplace_back([this, i] { worker(i); });
   }
   ~Live() { stop = true; cq.notify_all(); for (auto &t : T) t.join(); if (dh) std::fclose(dh); if (dr) std::fclose(dr); }
