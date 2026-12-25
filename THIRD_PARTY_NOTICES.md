@@ -56,3 +56,9 @@ MIT License, by way of the repository above.
 - [Qt 6](https://www.qt.io) (Ubuntu 22.04's packages, unmodified), used under GPL-2.0. Source: `apt source qt6-base qt6-wayland` on Ubuntu 22.04.
 - [FFmpeg 7.1.1](https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz), only its HEVC decoder, built by `appimage/build.sh`: LGPL-2.1-or-later.
 - Libraries that these need, from Ubuntu 22.04; their copyright files are in `usr/share/doc/avatar-openrx` inside the AppImage.
+
+## Streaming to the goggles (`stream/`)
+- `stream/tables/reply.py` and the tables made with it use the same material by MH1412 as the receiver (pilots, carrier scrambling, bit order, data scrambler), with permission.
+- `parameter_sets.hevc` (the 88 bytes of video parameter sets), `headers.npz` and `answer_headers.npz` (header bits of bursts) and `status.bin` (one telemetry message) were recorded from our own VTX, because the goggles accept nothing else. They hold no picture.
+- `framelock_slot.h`, `slottx.S` and `slottx.h` are based on wifi-sdr, GPL-2.0-only.
+- Linked, not included: [x265](https://www.videolan.org/developers/x265.html) and [FFTW](https://www.fftw.org/), both GPL-2.0-or-later. Started as separate programs: FFmpeg, GStreamer.

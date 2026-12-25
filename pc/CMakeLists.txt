@@ -44,3 +44,16 @@ if(Qt6_FOUND AND AVC_FOUND)
 else()
   message(STATUS "Qt 6 or libavcodec not found: without the desktop window")
 endif()
+# avatar-stream: pictures to the goggles instead of from the VTX; left out when x265 or fftw3f is missing
+pkg_check_modules(STREAM QUIET IMPORTED_TARGET x265 fftw3f)
+if(STREAM_FOUND)
+  add_executable(avatar-stream-tx ${ROOT}/stream/main.cpp)          # sends
+  target_include_directories(avatar-stream-tx PRIVATE ${ROOT}/stream ${A})
+  target_link_libraries(avatar-stream-tx PRIVATE wsdr PkgConfig::STREAM Threads::Threads)
+  add_executable(stream_test ${ROOT}/stream/test.cpp)          # the same video path, sends nothing
+  target_link_libraries(stream_test PRIVATE PkgConfig::STREAM Threads::Threads)
+  target_compile_options(avatar-stream-tx PRIVATE -O3 -march=${ARCH} -ffast-math -fno-finite-math-only -w)
+  target_compile_options(stream_test PRIVATE -O3 -march=${ARCH} -ffast-math -fno-finite-math-only -w)
+else()
+  message(STATUS "x265 or fftw3f not found: without avatar-stream")
+endif()

@@ -1,8 +1,12 @@
-# AVATAR-OPENRX
+# AVATAR-OPENRF
 
-**Website: [fire18parrot.github.io/AVATAR-OPENRX](https://fire18parrot.github.io/AVATAR-OPENRX/)**
+**Website: [fire18parrot.github.io/AVATAR-OPENRF](https://fire18parrot.github.io/AVATAR-OPENRF/)**
 
-Open receiver for Walksnail Avatar video transmitters: watch the picture on an Android phone or a Linux PC, with the goggles off, using an RTL8812EU WiFi adapter.
+Open radio software for Walksnail Avatar, using an RTL8812EU WiFi adapter. It works in both directions:
+- **Receive:** watch your VTX on an Android phone or a Linux PC, with the goggles off.
+- **Send (new, experimental, Linux):** show a picture, a video or your screen on your Avatar goggles, with the VTX off. See [Streaming to the goggles](#streaming-to-the-goggles).
+
+Until 25 December 2026 this project was called AVATAR-OPENRX, because it could only receive. The receiver's programs keep the name `avatar-openrx`.
 
 > [!WARNING]
 > **This software transmits.** The VTX only sends video while it hears "goggles", so the adapter imitates them, from Start until Stop, around the chosen channel. It is experimental and comes without any warranty. Check that you may transmit on these frequencies where you are, use it only with your own VTX, and always run the VTX with its antenna and a fan. Do not rely on it for flying.
@@ -42,12 +46,12 @@ The app makes its own random goggles ID on its first start. Adapter power starts
 
 Build (JDK 17, Android SDK 35, NDK 28.2.13676358, CMake 3.31.6, Gradle 8.13):
 ```
-git clone --recursive https://github.com/Fire18Parrot/AVATAR-OPENRX
-cd AVATAR-OPENRX && ./build.sh          # ./build.sh x86_64 for the emulator
+git clone --recursive https://github.com/Fire18Parrot/AVATAR-OPENRF
+cd AVATAR-OPENRF && ./build.sh          # ./build.sh x86_64 for the emulator
 ```
 
 ## Linux AppImage
-Download `avatar-openrx-x86_64.AppImage` from the [releases](https://github.com/Fire18Parrot/AVATAR-OPENRX/releases), make it executable and double-click it: a window opens with the picture, start, record, binding and all settings. The first time, press "Allow use of the adapter", then plug the adapter in again, and bind your VTX.
+Download `avatar-openrx-x86_64.AppImage` from the [releases](https://github.com/Fire18Parrot/AVATAR-OPENRF/releases), make it executable and double-click it: a window opens with the picture, start, record, binding and all settings. The first time, press "Allow use of the adapter", then plug the adapter in again, and bind your VTX.
 - **F11** or a double click: full screen. **Ctrl+R**: record. **F3**: receiver details over the picture (signal, losses, data rate, what each adapter does, what the VTX reports).
 - **OSD font**: choose a picture (PNG or BMP) or a Betaflight `.mcm` file. Pictures: 16 characters a row, 256 or 512 in all, or 256 or 512 below each other; every character 2:3, transparent or grey 7f7f7f around it.
 - **In a terminal** it starts the old menu instead; `avatar-openrx gui` opens the window from there. While watching in the terminal, type VTX settings, for example `res:1080:60`; `settings` lists them. Only this way needs `mpv` or `ffplay`.
@@ -61,6 +65,30 @@ Needs a processor from about 2013 or newer (AVX2), and Ubuntu 22.04 or anything 
 - Its WiFi is off while you watch. Don't use the adapter that gives you internet.
 - If the first adapter fails to start, plug the two into ports that are not next to each other.
 - Start-up time can depend on the USB port: ours took 48 seconds on one port and 1 to 4 on another of the same PC.
+
+## Streaming to the goggles
+`avatar-stream` puts a picture, a video or your screen on the goggles, live, at 720p and 30 pictures a second. One RTL8812EU takes the place of your VTX.
+
+> [!WARNING]
+> Use it only with your own VTX and goggles, on a desk, never while anyone is flying nearby: it sends continuously on 5839 MHz, with a WiFi packet 80 MHz wide (5775 to 5855 MHz). The picture is not encrypted, so anything on a shared screen can be received by others.
+
+**What works:** tested with one pair of V1 goggles whose usual partner is a V2 1S. About 24 to 28 pictures a second arrive and the goggles report roughly 95 ms of delay.
+
+**What does not work yet:**
+- **The goggles must link to the real VTX once each time they are switched on.** Then switch the VTX off, leave the goggles on, and start the stream. Without that they do not accept it.
+- Binding goggles to the stream itself. For now it uses the IDs of a VTX and goggles that are already bound to each other.
+- About 6 % of the data is lost and is not sent again, so rows of the picture are sometimes torn. Small text is hard to read at 1.45 Mbit/s.
+- Only channel 5839 MHz, only 1280x720, no sound, no OSD.
+
+**Use:** build it (next section; also needs x265 and FFTW, `fftw3f`), then
+```
+stream/avatar-stream ids VTX_ID GOGGLES_ID     # once; 8 hex digits each, of your own pair
+stream/avatar-stream                           # window: picture, video or screen
+stream/avatar-stream video.mp4 -t 60           # or without the window: a file or the word screen
+```
+The program runs `ffmpeg` for files. The screen needs Python with PyGObject, dbus and GStreamer's PipeWire plugin; your desktop asks which screen to share. The window needs tkinter. Settings from the environment: `KBIT` (1450), `FPS` (30), `TEMP_C`, the VTX temperature the goggles display (69.42 by default; they show 300 and above as 50).
+
+**How it works:** a WiFi adapter cannot send the VTX's signal directly. So the program computes, for every 7.163 ms frame, the data of one 64,980-byte WiFi packet whose waveform resembles the VTX's burst: 2048-carrier OFDM, BPSK, sent twice, LDPC coded. A program in the adapter's chip releases each packet at the right moment after the goggles' beacon. The video is H.265 made of key pictures only, with the VTX's own parameter sets, because the goggles refuse others, and a message that announces the picture format, without which their decoder never starts. `stream_test` runs the same path without sending. The tables come from `stream/tables`.
 
 ## Building for Linux
 Needs a C++20 compiler, CMake, pkg-config and libusb-1.0; `mpv` or `ffplay` to watch in the terminal version. With Qt 6.2 or newer (Widgets, OpenGLWidgets) and libavcodec the window is built too: `build-pc/avatar-openrx-gui --assets app/src/main/assets`.
