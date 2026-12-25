@@ -76,7 +76,7 @@ Needs a processor from about 2013 or newer (AVX2), and Ubuntu 22.04 or anything 
 
 **What does not work yet:**
 - Binding has been tried once, with goggles that already knew the VTX ID. Bind mode answers only the goggles whose ID you entered.
-- About 8 % of the data is lost and is not sent again, so rows of the picture are sometimes torn. Small text is hard to read at 1.45 Mbit/s.
+- In a 50 s test on a desk, 2 of 5378 reports from the goggles showed lost video. After a loss the program sends a whole picture to repair the damage. Small text is hard to read at 1.4 Mbit/s.
 - Only channel 5839 MHz, only 1280x720, no sound, no OSD.
 
 Keep the real VTX switched off while you stream.
@@ -90,7 +90,7 @@ stream/avatar-stream video.mp4 -b              # bind first: start this, then pr
 ```
 The program runs `ffmpeg` for files. The screen needs Python with PyGObject, dbus and GStreamer's PipeWire plugin; your desktop asks which screen to share. The window needs Qt 6. The radio takes about 40 seconds to start; after that you can change the picture without stopping it. Settings from the environment: `KBIT` (1450), `FPS` (30), `TEMP_C`, the VTX temperature the goggles display (69.42 by default; they show 300 and above as 50).
 
-**How it works:** a WiFi adapter cannot send the VTX's signal directly. So the program computes, for every 7.163 ms frame, the data of one 64,980-byte WiFi packet whose waveform resembles the VTX's burst: 2048-carrier OFDM, BPSK, sent twice, LDPC coded. A program in the adapter's chip releases each packet at the right moment after the goggles' beacon. The video is H.265 made of key pictures only, with the VTX's own parameter sets, because the goggles refuse others, and a message that announces the picture format, without which their decoder never starts. After power-on the goggles listen only for the layout of a VTX with two antennas; the program answers in that layout until they switch to one antenna. `stream_test` runs the same path without sending. The tables come from `stream/tables`.
+**How it works:** a WiFi adapter cannot send the VTX's signal directly. So the program computes, for every 7.163 ms frame, the data of one 64,980-byte WiFi packet whose waveform resembles the VTX's burst: 2048-carrier OFDM, BPSK, sent twice, LDPC coded. A program in the adapter's chip releases each packet at the right moment after the goggles' beacon. The video is H.265: a whole picture every second for the first 5 s, then one every 10 s and after each loss, and only the changes in between. After power-on the goggles listen only for the layout of a VTX with two antennas; the program answers in that layout until they switch to one antenna. `stream_test` runs the same path without sending. The tables come from `stream/tables`.
 
 ## Building for Linux
 Needs a C++20 compiler, CMake, pkg-config and libusb-1.0; `mpv` or `ffplay` to watch in the terminal version. With Qt 6.2 or newer (Widgets, OpenGLWidgets) and libavcodec the window is built too: `build-pc/avatar-openrx-gui --assets app/src/main/assets`.

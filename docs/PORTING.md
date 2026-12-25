@@ -207,6 +207,10 @@ In the two-antenna layout the second header symbol is inverted. Goggles that wer
 
 - **Every record once, numbers always rising.** Goggles take a repeated record as new data.
 - **Headers in order, without gaps** (`burst.tab` has a loop of them). They seem to say whether a burst holds new data.
+- **No video in bursts 13 and 27 of that loop.** Video sent there is always lost. `video.h` sends empty records with the number standing still. Replacing these two headers with others only hides the loss: the goggles report no failed block, but the picture breaks.
+- **Check the picture, not only the goggles' reports.** With a header loop that is too short they report no failed block and show nothing.
+- **Changes-only pictures work** when each one uses only the picture before (set 0 of the VTX's SPS). The goggles can miss the first whole picture, so send several at the start.
+- **Realtek chips: switch off the beacon timer** (register 0x550). Otherwise one burst every 102.4 ms is not sent on time.
 - **The decoder starts only after the format message** (`04`, width, height, rate, a counter that differs from the last one).
 - **Only the VTX's own VPS, SPS and PPS** and its slice header layout are accepted. `video.h` rewrites x265's output to match. Without `rd=3` x265 leaves out transform skip, and the rewritten picture is wrong.
 - Beacon byte 0 tells which blocks the goggles could not read: bits 0-3, one per block. The first place to look when a link comes up without a picture.
