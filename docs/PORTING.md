@@ -87,7 +87,7 @@ Input is 20 MS/s, one 64-bit word per sample, each value 12 bits signed: antenna
 ## 5. From blocks to a picture
 
 1. Each block has a sequence number (`seq`, 8 bits). The VTX repeats blocks in another order: sort them and drop doubles (`Reorder` in `engine.cpp`).
-2. The data is an HEVC stream, Annex B, cut anywhere. `Pictures` collects whole pictures, `hevc_fill.h` fills lost parts so that decoders do not stop.
+2. The data is an HEVC stream, Annex B, cut anywhere. `Pictures` (also in `engine.cpp`) collects whole pictures; the apps use only this. For decoders that stop or crash on gaps there is `hevc_fill.h`: it fills lost parts and leaves out damaged key pictures. Take the version from 27 December 2026 or later: the older one cut parameter sets in two and stopped at key pictures. `native/tools/fill_check.cpp` tests it.
 3. `rec.user` holds messages in front of the video: telemetry (`telemetry.h`) and the flight controller's OSD (`osd.h`).
 
 ## 6. Settings of the VTX

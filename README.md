@@ -117,7 +117,7 @@ You need write access to the USB device. The other options are at the top of `na
 ## How it works
 - The VTX expects a beacon from the goggles every 7.163 ms. Each beacon is an ordinary 40 MHz WiFi packet whose data is calculated so that its waveform contains the beacon (`native/avatar/beacongen.cpp`).
 - Between beacons the adapter captures raw samples in time with the VTX, using programs loaded into its chip (`native/fw`, sources in `third_party/wifi-sdr`).
-- `native/avatar/decoder.h` turns the samples into data: OFDM with 2048 carriers, QPSK, 16QAM or 64QAM, rate 1/2 LDPC. `hevc_fill.h` and `engine.cpp` make HEVC pictures from it.
+- `native/avatar/decoder.h` turns the samples into data: OFDM with 2048 carriers, QPSK, 16QAM or 64QAM, rate 1/2 LDPC. `Reorder` and `Pictures` in `engine.cpp` make HEVC pictures from it.
 - The beacon also asks for a modulation. Normal mode asks for QPSK. With noise added to recordings, it could still be read at a signal about 15 dB weaker than 64QAM needs. This is a calculation, not a flight test.
 
 ## Porting to another radio
