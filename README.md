@@ -15,7 +15,8 @@ Until 25 December 2026 this project was called AVATAR-OPENRX, because it could o
 | | |
 |---|---|
 | Second adapter (Linux) | an RTL8822CU (0bda:c82c) as an extra receiver, see below. RTL8812CU (0bda:c812) or a second RTL8812EU should work too, but are untested |
-| Adapter | RTL8812EU (USB ID 0bda:a81a) for sending and receiving. The RTL8812BU is not supported yet: it needs its own on-chip timing program |
+| Adapter | RTL8812EU (USB ID 0bda:a81a) for sending and receiving |
+| RTL8812BU | experimental, not in our programs yet. timaa66 got live video with a TP-Link Archer T4U v3 (2357:0115) and their own [browser viewer for Windows](https://github.com/Fire18Parrot/AVATAR-OPENRF/issues/2), on a desk at 720p. We have not tested it ourselves |
 | VTX tested | Avatar V2 1S, Avatar V2 HD kit (single antenna) |
 | Phone tested | Poco F4 GT (arm64, Android 10 or later needed) |
 | Video | 720p60, 720p100, 1080p60, 1080p100; about 1.3 Mbit/s; with "More video data" (experimental) 2-4 Mbit/s, or about 8 Mbit/s with two adapters on Linux |
