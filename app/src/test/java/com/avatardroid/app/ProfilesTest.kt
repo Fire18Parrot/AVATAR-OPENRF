@@ -47,6 +47,10 @@ class ProfilesTest {
         assertEquals("1900abcd", Vtx.id(" 1900ABCD ")); for (s in listOf(null, "", "1900abc", "1900abcg", "ffffffff", "00000000", "0x190072")) assertNull(Vtx.id(s))
         assertEquals(0x1900a1b2, Vtx("a", "1900a1b2", 5839).number); assertEquals(-2, Vtx("a", "fffffffe", 5839).number)
     }
+    @Test fun theIdOfRealGoggles() {   // read by listening: only this VTX gets it, the app's own ID for binding stays
+        val p = Profiles(me = "19123456").bound("1900aaaa", 5805, "1900bbbb"); assertEquals("1900bbbb", p.now.goggles); assertEquals("19123456", p.me); assertEquals(5805, p.now.channel)
+        val q = p.bound("1900a1b2", 5839, "1900bbbb"); assertEquals("1900bbbb", q.now.goggles); assertEquals("My VTX", q.now.name); assertEquals(p.list.size, q.list.size)
+    }
     @Test fun usualIds() { assertTrue(Vtx.usual("1900a1b2")); assertTrue(Vtx.usual("1d00abcd")); assertTrue(!Vtx.usual("0919abcd")) }
     @Test fun names() {
         assertEquals(24, Vtx.name("x".repeat(99))!!.length); assertNull(Vtx.name(" \t\n")); assertEquals("a".repeat(23), Vtx.name("a".repeat(23) + "\uD83D\uDE00"))

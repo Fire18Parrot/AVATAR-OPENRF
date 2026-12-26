@@ -13,7 +13,7 @@ struct BeaconDec {
   struct Got { bool found = false, ok = false, second = false; int fixed = 0; double at = 0; double cfo = 0; float score = 0; int wrong = 0; uint8_t m[36]{}; };   // at: sample (20 MS/s) where the beacon begins, may be negative
   std::vector<float> h; D tw[512]; std::vector<C> ref; double cfo = 0; bool have = false;                  // cfo: kept from the last good one
   BeaconDec() { for (int k = 0; k < 512; k++) tw[k] = std::polar(1., -2 * M_PI * k / 512); h.resize(25 * (2 * kT * 4 + 1)); 
-    using namespace avrx; ref.resize(2 * kSym); for (int k = 0; k < kSym; k++) ref[k] = {gen::kHead[2 * (kLead + kSym + k)], gen::kHead[2 * (kLead + kSym + k) + 1]};
+    using namespace avrx; ref.resize(2 * kSym); for (int k = 0; k < kSym; k++) ref[k] = {float(gen::kHead[2 * (kLead + kSym + k)]), float(gen::kHead[2 * (kLead + kSym + k) + 1])};
     D x[512]{}; for (int k = 0; k < 432; k++) x[bin(k)] = (gen::kSym2[k / 8] >> (k % 8) & 1) ? -1. : 1.; for (int n = 0; n < 512; n++) { D s = 0; for (int k = 0; k < 512; k++) s += x[k] * std::conj(tw[k * n % 512]); s /= std::sqrt(432.); ref[kSym + 64 + n] = C(s); if (n >= 448) ref[kSym + n - 448] = C(s); } }
   static int bin(int k) { return k < 216 ? k + 296 : k - 215; }
   // beacon samples at 5.6 MS/s: position p (input samples) and following

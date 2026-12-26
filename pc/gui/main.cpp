@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // The desktop window: picture, OSD, recording, binding and the VTX's settings. The receiver itself is native/avatar/engine.h, as in the phone app.
-// avatar-openrx-gui [--assets DIR] [--replay CAPTURE [--loop]] [--start] [--tab N] [--set NAME:VALUE] [--shot FILE.png SECONDS]     (--set: a VTX setting, sent once linked; --shot: saves the window as a picture, then quits; for tests)
+// avatar-openrx-gui [--assets DIR] [--replay CAPTURE [--loop]] [--start | --ids] [--tab N] [--set NAME:VALUE] [--shot FILE.png SECONDS]     (--set: a VTX setting, sent once linked; --shot: saves the window as a picture, then quits; for tests)
 #include <QApplication>
 #include <QCheckBox>
 #include <QCloseEvent>
@@ -81,7 +81,7 @@ int main(int c, char **v) {
   app.setApplicationName("AVATAR-OPENRX"); app.setDesktopFileName("avatar-openrx"); const QStringList a = app.arguments();
   auto opt = [&](const char *n, int k = 1) { const int i = int(a.indexOf(n)); return i > 0 && i + k < a.size() ? a[i + k] : QString(); };
   QString as = opt("--assets"); if (as.isEmpty()) as = QCoreApplication::applicationDirPath() + "/../share/avatar-openrx";
-  Window w(as); w.resize(1180, 680); w.show(); if (!opt("--replay").isEmpty()) w.replay(opt("--replay"), a.contains("--loop")); else if (a.contains("--start")) w.start(false);
+  Window w(as); w.resize(1180, 680); w.show(); if (!opt("--replay").isEmpty()) w.replay(opt("--replay"), a.contains("--loop")); else if (a.contains("--start")) w.start(false); else if (a.contains("--ids")) w.start(false, true);
   if (!opt("--tab").isEmpty()) w.tab(opt("--tab").toInt()); if (!opt("--set").isEmpty()) w.later(opt("--set"));
   if (!opt("--shot").isEmpty()) QTimer::singleShot(std::max(1, opt("--shot", 2).toInt()) * 1000, &w, [&] { w.grab().save(opt("--shot")); std::printf("%s\n", w.lastStatus().toUtf8().constData()); std::printf("decoded %d, failed %d, skipped %d\n", int(w.view()->dec.shown), int(w.view()->dec.failed), int(w.view()->dec.skipped)); w.close(); });
   return app.exec();

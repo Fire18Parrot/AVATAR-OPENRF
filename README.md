@@ -24,7 +24,7 @@ Until 25 December 2026 this project was called AVATAR-OPENRX, because it could o
 | VTX settings | picture size, VTX power, standby, scene, exposure, saturation, sharpness, white balance, rotation, shape, noise reduction, anti-flicker, the VTX's own recording (see below) |
 | Channels | 5735, 5770, 5805, 5839 MHz; a few extra ones behind a switch, not tested |
 | Desktop window (Linux) | picture, OSD with your own font, recording, binding, settings, receiver details over the picture |
-| Other | binding, telemetry, flight controller OSD, adapter power |
+| Other | binding, or using your own goggles' ID without binding, telemetry, flight controller OSD, adapter power |
 
 **Known problem:** with "More video data" the VTX can freeze and drop out for about 8 seconds (once in a 4-minute test). In normal mode this did not happen in 4 minutes. The cause is not known.
 
@@ -40,7 +40,7 @@ The VTX stores every setting, also with the power off. The app cannot read the p
 
 ## Android app
 1. Connect the adapter by USB OTG and allow access to it.
-2. First time: put the VTX in bind mode with its button and tap **Bind new VTX**. A VTX remembers one pair of goggles, so afterwards your real goggles must be bound again before they can use it.
+2. First time, with your own Avatar goggles (newer than 0.4.1, or build it yourself): switch goggles and VTX on, wait for the picture and tap **Use my goggles' ID**. The app only listens and reads the IDs. Then switch the goggles off and tap Start. The VTX answers both, and nothing has to be bound again. The idea comes from [timaa66](https://github.com/Fire18Parrot/AVATAR-OPENRF/issues/2). Without goggles: put the VTX in bind mode with its button and tap **Bind new VTX**. A VTX remembers one pair of goggles, so afterwards your real goggles must be bound again before they can use it.
 3. Tap **Start** and wait about 40 seconds. Tap the picture for the menu.
 
 The app makes its own random goggles ID on its first start. Adapter power starts at the lowest level; raise it for range.
@@ -106,6 +106,7 @@ The program runs `ffmpeg` for files. The screen needs Python with PyGObject, dbu
 Needs a C++20 compiler, CMake, pkg-config and libusb-1.0; `mpv` or `ffplay` to watch in the terminal version. With Qt 6.2 or newer (Widgets, OpenGLWidgets) and libavcodec the window is built too: `build-pc/avatar-openrx-gui --assets app/src/main/assets`.
 ```
 cmake -S pc -B build-pc && cmake --build build-pc -j
+build-pc/live -L app/src/main/assets /dev/null                      # sends nothing: prints the IDs of your goggles and VTX while they are linked
 build-pc/live -b app/src/main/assets out.hevc                       # bind, prints the VTX ID
 build-pc/live -v VTX_ID app/src/main/assets - | mpv --profile=low-latency --demuxer=lavf --demuxer-lavf-format=hevc -
 ```

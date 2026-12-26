@@ -13,8 +13,8 @@ QWidget#bar { background: #161c1e; } QToolTip { color: #dfe6e8; background: #161
 
 class Window : public QMainWindow {
   Settings set_; QSettings own_{QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/avatar-openrx/window.ini", QSettings::IniFormat};   // own_: only the window's
-  QComboBox *font_; QCheckBox *debug_; QString assets_, status_; Recorder rec_; std::unique_ptr<avrx::Engine> eng_; std::thread closing_; bool busy_ = false, quit_ = false, bind_ = false, radio_ = false, ready_ = false; int osdv_ = -1; QString note_, vtx_;
-  VideoView *view_; QWidget *side_, *bar_; QPushButton *go_, *bindb_, *recb_, *full_; QComboBox *chan_; QCheckBox *more_, *second_, *auto_, *osd_; QSlider *power_; QLabel *powerl_, *vtxl_, *usb_, *answer_, *left_, *right_, *recl_; QPushButton *allow_; QLineEdit *gog_, *vid_; QTabWidget *tabs_; QWidget *vtxpage_;
+  QComboBox *font_; QCheckBox *debug_; QString assets_, status_; Recorder rec_; std::unique_ptr<avrx::Engine> eng_; std::thread closing_; bool busy_ = false, quit_ = false, bind_ = false, hear_ = false, radio_ = false, ready_ = false; int osdv_ = -1; QString note_, vtx_;
+  VideoView *view_; QWidget *side_, *bar_; QPushButton *go_, *hearb_, *bindb_, *recb_, *full_; QComboBox *chan_; QCheckBox *more_, *second_, *auto_, *osd_; QSlider *power_; QLabel *powerl_, *vtxl_, *usb_, *answer_, *left_, *right_, *recl_; QPushButton *allow_; QLineEdit *gog_, *vid_; QTabWidget *tabs_; QWidget *vtxpage_;
   QString later_; QTimer tick_, osdt_; std::vector<std::pair<QString, QString>> todo_;          // settings waiting to be sent: name, value
   struct Label { QString cmd, title; std::vector<std::pair<QString, QString>> v; }; std::vector<Label> labels_;
   static QLabel *text(const QString &t, const char *n = "") { auto *l = new QLabel(t); l->setObjectName(n); l->setWordWrap(true); return l; }
@@ -31,13 +31,13 @@ public:
   void tab(int i) { tabs_->setCurrentIndex(i); } void later(const QString &s) { later_ = s; }
   VideoView *view() { return view_; } QString lastStatus() const { return status_; }
 
-  void start(bool bind) {
+  void start(bool bind, bool hear = false) {                                     // hear: only listens, for the IDs of the user's goggles and VTX
     if (eng_ || busy_) return; const Usb u = adapters(); if (!u.first) { note_ = "No RTL8812EU adapter found. Plug it in, then press Start."; return refresh(); } if (!u.allowed) { note_ = "This user may not use the adapter yet. Press “Allow use of the adapter”."; return refresh(); }
-    if (!bind && set_.vtx.isEmpty()) { note_ = "Bind your VTX first."; return refresh(); }
-    make(); avrx::RadioTarget t; t.channel_mhz = set_.channel; t.goggles = set_.goggles.toUInt(nullptr, 16); if (!bind) t.vtx = set_.vtx.toUInt(nullptr, 16); t.bind = bind; t.second = set_.second && !bind; bind_ = bind; radio_ = true; vtx_ = set_.vtx;
-    eng_->power(set_.power); eng_->quality(set_.more); if (!eng_->start_radio(-1, t)) return fail(); if (set_.record && !bind) record(); refresh();
+    if (!bind && !hear && set_.vtx.isEmpty()) { note_ = "Press “Use my goggles' ID” or “Bind a VTX” first."; return refresh(); }
+    make(); avrx::RadioTarget t; t.channel_mhz = set_.channel; t.goggles = set_.goggles.toUInt(nullptr, 16); if (!bind && !hear) t.vtx = set_.vtx.toUInt(nullptr, 16); t.bind = bind; t.listen = hear; t.second = set_.second && !bind && !hear; bind_ = bind; hear_ = hear; radio_ = true; vtx_ = set_.vtx;
+    eng_->power(set_.power); eng_->quality(set_.more); if (!eng_->start_radio(-1, t)) return fail(); if (set_.record && !bind && !hear) record(); refresh();
   }
-  void replay(const QString &file, bool loop) { make(); radio_ = bind_ = false; if (!eng_->start_replay(QFile::encodeName(file).toStdString(), loop)) return fail(); refresh(); }
+  void replay(const QString &file, bool loop) { make(); radio_ = bind_ = hear_ = false; if (!eng_->start_replay(QFile::encodeName(file).toStdString(), loop)) return fail(); refresh(); }
   void stop(const QString &why = {}) {                                           // the engine needs up to a few seconds: not in the window's thread
     if (!eng_ || busy_) return; note_ = why; busy_ = true; todo_.clear(); rec_.stop(); if (closing_.joinable()) closing_.join();
     closing_ = std::thread([this] { eng_->stop(); QMetaObject::invokeMethod(this, [this] { done(); }, Qt::QueuedConnection); }); refresh();
@@ -53,7 +53,7 @@ private:
     eng_ = std::make_unique<avrx::Engine>(avrx::EngineConfig{a + "/tables.bin", a + "/beacons.bin", a + "/commands.bin", 4}, avrx::EngineOut{[this](const uint8_t *d, size_t n, bool k, bool c) { rec_.put(d, n, k, c); view_->dec.put(d, n, k, c); }, [](const std::string &s) { std::fprintf(stderr, "%s\n", s.c_str()); }});
   }
   void fail() { note_ = json()["error"].toString("The receiver did not start."); eng_.reset(); view_->wipe(); refresh(); }
-  void done() { if (closing_.joinable()) closing_.join(); status_ = QString::fromStdString(eng_->status()); eng_.reset(); busy_ = bind_ = false; view_->wipe(); if (quit_) { close(); return; } refresh(); }
+  void done() { if (closing_.joinable()) closing_.join(); status_ = QString::fromStdString(eng_->status()); eng_.reset(); busy_ = bind_ = hear_ = false; view_->wipe(); if (quit_) { close(); return; } refresh(); }
   QJsonObject json() { status_ = QString::fromStdString(eng_->status()); return QJsonDocument::fromJson(status_.toUtf8()).object(); }
   void fullscreen() { const bool f = !isFullScreen(); side_->setVisible(!f); bar_->setVisible(!f); f ? showFullScreen() : showNormal(); }
   void record() {

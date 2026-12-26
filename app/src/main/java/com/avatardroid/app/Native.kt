@@ -8,8 +8,8 @@ object Native {
     }
     init { System.loadLibrary("avatardroid") }
     external fun create(assetDir: String, threads: Int, sink: Sink)
-    /** [channelMhz] from [channels]. [vtxId]: the 8 hex digits as an Int, 0x1900a1b2 for the first VTX. [goggles]: the ID we call ourselves, the one the VTX was or will be bound with. [bind]: only when the user asked for it; searches up to 60 s, [vtxId] is ignored. False: see "error" in [status]. */
-    external fun startRadio(fd: Int, channelMhz: Int, vtxId: Int, bind: Boolean, goggles: Int): Boolean
+    /** [channelMhz] from [channels]. [vtxId]: the 8 hex digits as an Int, 0x1900a1b2 for the first VTX. [goggles]: the ID we call ourselves, the one the VTX was or will be bound with. [bind]: only when the user asked for it; searches up to 60 s, [vtxId] is ignored. [listen]: sends nothing, reads the IDs of goggles and VTX that are linked ("heard_goggles", "heard_vtx" in [status]). False: see "error" in [status]. */
+    external fun startRadio(fd: Int, channelMhz: Int, vtxId: Int, bind: Boolean, goggles: Int, listen: Boolean): Boolean
     /** JSON list of {"mhz":5839,"extra":false}. */
     external fun channels(): String
     external fun startReplay(path: String, loop: Boolean): Boolean

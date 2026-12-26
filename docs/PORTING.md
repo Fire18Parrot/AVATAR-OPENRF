@@ -219,7 +219,7 @@ In the two-antenna layout the second header symbol is inverted. Goggles that wer
 
 | File | Radio in it? |
 |---|---|
-| `burst.h` signal, `video.h` pictures to records, `bdec.h` reads the goggles' beacon | no |
+| `burst.h` signal, `video.h` pictures to records, `native/avatar/bdec.h` reads the goggles' beacon | no |
 | `fastpkt.h` WiFi packets, `air()` start signal | no |
 | `gui.cpp` window; runs any program that takes the same arguments and prints the same lines (`--tx PROGRAM`) | no |
 | `main.cpp` linking and timing loop | yes: replace `FrameLock` and `send_packet` |
@@ -227,7 +227,7 @@ In the two-antenna layout the second header symbol is inverted. Goggles that wer
 
 ### Suggested order
 
-1. Receive the goggles' beacon and print it with `bdec.h`.
+1. Receive the goggles' beacon and print it with `native/avatar/bdec.h`.
 2. Send `link` bursts into a dummy load and check centre, gap and level with a second receiver.
 3. Goggles on your desk, lowest power, real VTX off: send `link2`, then `link`. Success is state 3 with your VTX ID in the beacon.
 4. Send `video` and watch beacon byte 0.

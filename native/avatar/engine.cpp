@@ -42,6 +42,7 @@ namespace avrx { struct Shot { uint32_t n = 0, arm5 = 0, corr = 0, skipped = 0; 
 #include "bindflow.h"
 #include "decoder.h"
 #include "second.h"
+#include "ear.h"
 #include "engine.h"
 #include "reply.h"
 #include "sps.h"
@@ -151,7 +152,7 @@ struct Engine::Impl {
   std::mutex sm; std::string state = "stopped", error, tel, telraw, cmdname, cmdstate, chip; int64_t telat = 0;   // under sm
   std::atomic<int> locked{0}, sent{0}, relinks{0}, gain{0}, cost_us{0}; std::atomic<int64_t> lastok{0}; std::atomic<int> nbpsk{0}, nvid{0}, missed{0}, stall{0}; std::atomic<int> ask_every{0}, ask_low{0}, ask_base{2}, want_power{0}, now_power{0}, max_power{0}; std::atomic<bool> more{false}; std::atomic<uint64_t> nrec{0}, nbytes{0}, nshot{0}, ndrop{0}, npics{0}, nlost{0}, ngot{0}; std::atomic<float> level{0}, evm{0};
   RadioTarget target; const ChanPlan *plan = find_channel(5839); std::string problem;   // target, plan: set while stopped; under sm: writing, and reading from outside
-  enum { kOff, kWaiting, kFound, kFailed, kPartial }; std::atomic<int> bind{kOff}, width{0}, height{0}, layout{-1}; std::atomic<uint32_t> found{0}, seen{0}; std::atomic<bool> onair{false}; std::mutex bm; BindFlow flow;   // bm: flow. onair: beacons are really sent (not a replay)
+  enum { kOff, kWaiting, kFound, kFailed, kPartial }; std::atomic<int> bind{kOff}, width{0}, height{0}, layout{-1}; std::atomic<uint32_t> found{0}, seen{0}, heardg{0}, heardv{0}; std::atomic<bool> onair{false}; std::mutex bm; BindFlow flow;   // bm: flow. onair: beacons are really sent (not a replay)
   std::atomic<float> prefix{0}, kurt{0};
   uint64_t lb = 0, lr = 0, lp = 0, ls = 0; int64_t lt = 0; float mbit = 0, recs = 0, fps = 0, caps = 0;                                                             // rates for status()
   bool aim(const RadioTarget &t);
@@ -277,7 +278,7 @@ struct Engine::Impl {
   void push(Shot &&x) { auto sh = std::make_shared<Shot>(std::move(x)); std::lock_guard l(m); sh->n = bn++; if (q.size() > 48) { ndrop++; done.emplace(sh->n, Done{sh, {}}); } else { q.push_back(sh); cv.notify_one(); } }
   void begin(int64_t t0 = 0) {                                                // t0: when the radio started, 0 = a replay
     end = false; since = t0; out_start(); next = bn = 0; q.clear(); done.clear();  tr.sd = plan1; tr.tx0 = &tx0; tr.firstslot = &first; tx0 = first = -1; tr.restart(); ro = Reorder{}; osd.reset(); ro.note = [this](const Bytes &u) { user_messages(u, [this](const Bytes &p) { if (p.size() > 2 && p[0] == 0x20 && p[1] == 0x42) osd.feed(&p[2], p.size() - 2, nowms()); }); }; pic = Pictures{}; pic.out = [this](const Bytes &b, bool k, bool c) { picture(b, k, c); };
-    ro.out = [this](Bytes &&n) { pic.nal(std::move(n)); }; ro.gap = [] {}; shift = kShift; hunt = !usual(target); wide = hunt; idle = gwait = 0; votes.clear(); fulln = fulls = 0; shares = Shares{}; hl = Health{}; found = seen = 0; bind = target.bind ? kWaiting : kOff; onair = false; if (target.bind) { std::lock_guard l(bm); flow.start(nowms(), target.goggles, target.bind_until); bstep = 0; } width = height = 0; layout = -1; prefix = kurt = 0; lv.clear(); lastmsg.clear(); gain = 0x3c; newgain = 0; sent = relinks = missed = stall = 0; nrec = nbytes = nshot = ndrop = npics = nlost = ngot = 0; lastok = 0; busy = reading = false;
+    ro.out = [this](Bytes &&n) { pic.nal(std::move(n)); }; ro.gap = [] {}; shift = kShift; hunt = !usual(target); wide = hunt; idle = gwait = 0; votes.clear(); fulln = fulls = 0; shares = Shares{}; hl = Health{}; found = seen = heardg = heardv = 0; bind = target.bind ? kWaiting : kOff; onair = false; if (target.bind) { std::lock_guard l(bm); flow.start(nowms(), target.goggles, target.bind_until); bstep = 0; } width = height = 0; layout = -1; prefix = kurt = 0; lv.clear(); lastmsg.clear(); gain = 0x3c; newgain = 0; sent = relinks = missed = stall = 0; nrec = nbytes = nshot = ndrop = npics = nlost = ngot = 0; lastok = 0; busy = reading = false;
     { std::lock_guard l(sm); lt = 0; lb = lr = lp = ls = 0; tel.clear(); error.clear(); problem.clear(); cmdname.clear(); cmdstate.clear(); telat = 0; } { std::lock_guard l(cm); cmd.reset(); linkset = false; }
     for (int i = 0; i < std::max(1, cfg.threads); i++) workers.emplace_back([this] { priority(-4); auto d = std::make_unique<Decoder>(*T); std::unique_ptr<ReplyDecoder> rd; d->mix20 = int(std::lround(plan->video_off_hz / 1e6)); std::unique_lock l(m);
       for (;;) { cv.wait(l, [&] { return end || !q.empty(); }); if (end) return; auto sh = q.front(); q.pop_front(); const bool calm = q.size() < 6, full = wide && !(bind == kWaiting && bstep < 'e') && sh->n >= fulln && sh->n % 4 == fulls % 4 && !busy.exchange(true); if (full) { fulln = sh->n + 5; fulls++; } l.unlock(); Done dn{sh, {}}; dn.full = full; d->lock_shift = dn.full ? 999 : int(shift);   /* all shifts take 30 ms on a PC: about one in 5, the four slots of the schedule in turn, never two at once */ const auto t = clk::now(); dn.r = d->shot(sh->w.data(), 16320); if (dn.full) busy = false;
@@ -321,7 +322,7 @@ void Engine::Impl::radio(int fd) {
     auto wrap = [](const Bytes &b) { auto h = devourer::build_stream_radiotap(devourer::parse_tx_mode_str("MCS7/40/SGI"), true); h.insert(h.end(), b.begin(), b.end()); return h; };
     auto prepare = [&](uint32_t vtx, std::vector<Bytes> &o, std::vector<Bytes> &q) { const bool file = target.own_search <= 0 && target.goggles == RadioTarget{}.goggles && usual({plan->channel_mhz, vtx}); const BeaconPlan b = beacon_plan(vtx); const auto k = file ? beacons : make_link_beacons(b, cfg.threads);
       if (k.size() != kBeacons) throw std::runtime_error("the beacons could not be made"); o.clear(); for (auto &p : k) o.push_back(wrap(p)); q.clear(); for (int step : {5, 3, 2}) { BeaconPlan h = b; h.mcs = step; std::vector<BeaconMessage> ms; for (int j = 0; j < 32; j++) ms.push_back(beacon_message(h, BeaconKind::Connected, kLoop + j, kLoop + j - 150)); const auto x = make_packets(h, ms, cfg.threads); if (x.size() != 32) throw std::runtime_error("the beacons could not be made"); for (auto &y : x) q.push_back(wrap(y)); } std::lock_guard l(cm); linkset = true; };
-    if (!target.bind) prepare(target.vtx, PK, PQ);
+    if (!target.bind && !target.listen) prepare(target.vtx, PK, PQ);
     wsdr::OpenOpts oo; oo.pid = wsdr::kPid8812eu; oo.channel = wifi_primary(plan->wifi_centre_mhz); oo.bw = 40; oo.offset = 1; oo.thermal_track = false; oo.sys_fd = fd; wsdr::Session s(lg);
     if (oo.bw != 40 || oo.offset != 1 || !tuning_allowed(wifi_centre(oo.channel))) throw std::runtime_error("this frequency is not allowed, nothing was sent");
     s.open(oo); s.reg().set_cap(4); { std::lock_guard l(sm); chip = s.chip(); }
@@ -333,6 +334,14 @@ void Engine::Impl::radio(int fd) {
     { const uint16_t bd = 1008, pub = bd - 64 * 3 - 1; io.rtw_write16(0x0240, pub); io.rtw_write32(0x022C, io.rtw_read32(0x022C) | 1u << 31); io.rtw_write16(0x0204, bd); io.rtw_write16(0x0424, bd); io.rtw_write16(0x0206, bd); io.rtw_write16(0x0456, bd);   // TX pages 0..1007: the capture ring starts at 1024
       io.rtw_write8(0x0208, io.rtw_read8(0x0208) | 1); int n = 1000; while ((io.rtw_read8(0x0208) & 1) && --n) {} if (!n) throw std::runtime_error("TX page list failed"); }
     for (uint32_t a : {0x500u, 0x504u, 0x508u, 0x50cu}) { const uint32_t v = io.rtw_read32(a); io.rtw_write32(a, v & 0xffff00ffu); }
+    if (target.listen) {                                                       // the goggles' and the VTX's ID, from the goggles' beacons; ends with the VTX's
+      set("listening"); uint32_t lastv = 0; while (!halt) { err = listen(s, plan->beacon_off_hz, [&](const Heard &h) { if (heardg.exchange(h.goggles) != h.goggles) { lastv = 0; log("goggles heard"); } if (!h.linked || h.vtx == 0xffffffffu || h.vtx == 0) return true; if (lastv != h.vtx) { lastv = h.vtx; return true; } if (!heardv.exchange(h.vtx)) log("they are linked with a VTX"); return false; }, [&] { return !halt; }); if (heardv) err.clear(); if (heardv || ++faults > 5) break; if (!err.empty()) log("stream fault: " + err); }
+      finish(); if (!halt && !err.empty()) set("error", err); return;
+    }
+    if (target.guard) {                                                          // two senders with one ID would disturb each other
+      set("checking"); const int64_t until = nowms() + 2500; bool ours = false; err = listen(s, plan->beacon_off_hz, [&](const Heard &h) { ours |= h.goggles == target.goggles; return !ours; }, [&] { return !halt && nowms() < until; }); if (ours) throw std::runtime_error("your goggles are on. Switch them off, then start again");
+      if (!err.empty()) throw std::runtime_error("could not check whether goggles are on (" + err + "), nothing was sent"); since = nowms();
+    }
     // Binding: beacons of the present step with a running number and clock, made a little ahead; once bound, the usual ones for that VTX.
     if (target.bind) feed = std::thread([&] { const BeaconMaker mk(plan->beacon_off_hz); int64_t at = 0, from = 0; BindFlow::Want w{}; bool any = false; while (!halt && !txend) {
       if (bind == kFound) { try { prepare(found, PKn, PQn); linkready = true; } catch (const std::exception &e) { ferr = e.what(); txend = true; } return; }
@@ -402,7 +411,7 @@ void Engine::stop() { p->halt = true; if (p->main.joinable()) p->main.join(); p-
 bool Engine::Impl::aim(const RadioTarget &t) {
   const ChanPlan *c = find_channel(t.channel_mhz); { std::lock_guard l(sm); error.clear(); problem.clear(); bind = kOff; found = 0; if (c) { target = t; plan = c; } }
   if (c && (t.goggles == 0 || t.goggles == 0xffffffffu)) { set("error", "this goggles ID cannot be used"); return false; }
-  if (c && !t.bind && (t.vtx == 0 || t.vtx == 0xffffffffu)) { set("error", "no VTX chosen"); return false; }   // ffffffff would call every VTX
+  if (c && !t.bind && !t.listen && (t.vtx == 0 || t.vtx == 0xffffffffu)) { set("error", "no VTX chosen"); return false; }   // ffffffff would call every VTX
   if (!bad.empty() || !c) { set("error", bad.empty() ? "channel " + std::to_string(t.channel_mhz) + " MHz is not available" : bad); return false; } return true;
 }
 bool Engine::start_radio(int fd, RadioTarget t) {
@@ -436,6 +445,6 @@ std::string Engine::status() {
 #ifdef AVRX_TWO
   if (e.rx2) { char b3[400]; static const char *const st[] = {"off", "starting", "listening", "ended"}; std::snprintf(b3, sizeof b3, ",\"sharing\":%s,\"rx2\":\"%s\",\"rx2_state\":\"%s\",\"rx2_blocks\":%llu,\"rx2_level\":%.0f,\"rx2_gain\":%d,\"rx2_evm\":%.1f,\"rx2_dropped\":%d,\"had_both\":%llu,\"had_first\":%llu,\"had_second\":%llu,\"had_none\":%llu", e.sharing ? "true" : "false", e.rx2->state == 2 ? e.rx2->chip.c_str() : "", st[e.rx2->state], (unsigned long long)e.rx2->blocks, float(e.rx2->level), int(e.rx2->gain), float(e.rx2->evm), int(e.rx2->dropped), (unsigned long long)h.both, (unsigned long long)h.one, (unsigned long long)h.two, (unsigned long long)h.none); two = b3; }
 #endif
-  return "{\"state\":\"" + e.state + "\",\"error\":\"" + esc(e.error) + "\",\"chip\":\"" + esc(e.chip) + "\",\"cmd\":\"" + e.cmdname + "\",\"cmd_state\":\"" + e.cmdstate + "\"," + b + ",\"channel\":" + std::to_string(e.target.channel_mhz) + ",\"vtx\":\"" + hex8(e.found ? uint32_t(e.found) : e.target.bind ? 0xffffffffu : e.target.vtx) + "\",\"bind\":\"" + kBind[e.bind] + "\"" + bs + (e.found ? ",\"found\":\"" + hex8(e.found) + "\"" : "") + (e.seen ? ",\"on_screen\":\"" + hex8(e.seen) + "\"" : "") + ",\"problem\":\"" + (e.state == "stopped" ? "" : e.problem) + "\"," + b2 + two + ",\"tel\":{" + tl + "}}";
+  return "{\"state\":\"" + e.state + "\",\"error\":\"" + esc(e.error) + "\",\"chip\":\"" + esc(e.chip) + "\",\"cmd\":\"" + e.cmdname + "\",\"cmd_state\":\"" + e.cmdstate + "\"," + b + ",\"channel\":" + std::to_string(e.target.channel_mhz) + ",\"vtx\":\"" + hex8(e.found ? uint32_t(e.found) : e.target.bind ? 0xffffffffu : e.target.vtx) + "\",\"bind\":\"" + kBind[e.bind] + "\"" + bs + (e.found ? ",\"found\":\"" + hex8(e.found) + "\"" : "") + (e.seen ? ",\"on_screen\":\"" + hex8(e.seen) + "\"" : "") + (e.heardg ? ",\"heard_goggles\":\"" + hex8(e.heardg) + "\"" : "") + (e.heardv ? ",\"heard_vtx\":\"" + hex8(e.heardv) + "\"" : "") + ",\"problem\":\"" + (e.state == "stopped" ? "" : e.problem) + "\"," + b2 + two + ",\"tel\":{" + tl + "}}";
 }
 } // namespace avrx
