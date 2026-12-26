@@ -27,10 +27,10 @@
     <h1>Your Avatar VTX, on your phone or PC</h1>
     <p>Watch and record a Walksnail Avatar video transmitter with the goggles off. All it takes is an RTL8812EU WiFi adapter and this free, open software.</p>
     <p class="get">
-      <a class="button" href="https://github.com/Fire18Parrot/AVATAR-OPENRF/releases/download/v0.4.1/avatar-openrx-0.4.1-arm64.apk">Download for Android</a>
-      <a class="button second" href="https://github.com/Fire18Parrot/AVATAR-OPENRF/releases/download/v0.4.1/avatar-openrx-0.4.1-x86_64.AppImage">Download for Linux</a>
+      <a class="button" href="https://github.com/Fire18Parrot/AVATAR-OPENRF/releases/download/receiver-v0.5.0/avatar-openrx-0.5.0-arm64.apk">Download for Android</a>
+      <a class="button second" href="https://github.com/Fire18Parrot/AVATAR-OPENRF/releases/download/receiver-v0.5.0/avatar-openrx-0.5.0-x86_64.AppImage">Download for Linux</a>
     </p>
-    <p class="small">Version 0.4.1, experimental. <a href="https://github.com/Fire18Parrot/AVATAR-OPENRF/releases">All releases and notes</a></p>
+    <p class="small">Receiver 0.5.0, experimental. <a href="https://github.com/Fire18Parrot/AVATAR-OPENRF/releases">All releases and notes</a></p>
   </div>
 
   <figure class="demo">
@@ -76,7 +76,7 @@
     <h2>Getting a picture</h2>
     <ol>
       <li><strong>Connect the adapter</strong> and allow access to it.</li>
-      <li><strong>Bind the VTX.</strong> Press its bind button, then choose “Bind new VTX”. A VTX remembers one pair of goggles, so bind your real goggles again before you next use them.</li>
+      <li><strong>Pair it once.</strong> With your own Avatar goggles: switch goggles and VTX on and choose “Use my goggles’ ID”. The app only listens, and the VTX then answers both. Without goggles: press the VTX’s bind button and choose “Bind new VTX”.</li>
       <li><strong>Press Start.</strong> The adapter takes about 40 seconds to get ready.</li>
     </ol>
   </div>
@@ -103,7 +103,7 @@
 <section id="stream" class="send">
   <div>
     <h2>Or send your PC’s screen to the goggles</h2>
-    <p>New in 0.5.0: the same adapter can take the place of the VTX. Show a picture, a video or your whole screen on your own Avatar goggles.</p>
+    <p>A separate program, streamer 0.5.0: the same adapter can take the place of the VTX. Show a picture, a video or your whole screen on your own Avatar goggles.</p>
     <p>It runs at 720p and up to 30 pictures a second, with 1.4 Mbit/s and about 50 to 100 ms of delay. Our test video looked clean; small text is hard to read. It has only been tested with one pair of V1 goggles, on 5839 MHz.</p>
     <p class="get"><a class="button second" href="https://github.com/Fire18Parrot/AVATAR-OPENRF/releases/download/v0.5.0/avatar-stream-0.5.0-x86_64.AppImage">Download the streamer for Linux</a></p>
     <p class="small">Only for a desk, with your own goggles, your VTX switched off and nobody flying nearby. It sends continuously, 80 MHz wide, and others can receive the picture. <a href="https://github.com/Fire18Parrot/AVATAR-OPENRF#streaming-to-the-goggles">Read this first</a></p>
