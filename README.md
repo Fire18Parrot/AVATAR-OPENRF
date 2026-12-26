@@ -11,6 +11,8 @@ Until 25 December 2026 this project was called AVATAR-OPENRX, because it could o
 > [!WARNING]
 > **This software transmits.** The VTX only sends video while it hears "goggles", so the adapter imitates them, from Start until Stop, around the chosen channel. It is experimental and comes without any warranty. Check that you may transmit on these frequencies where you are, use it only with your own VTX, and always run the VTX with its antenna and a fan. Do not rely on it for flying.
 
+The receiver (Android app and Linux window) and the streamer are two programs with their own version numbers. Releases of the receiver are tagged `receiver-v…`, those of the streamer `streamer-v…`; before that, up to `v0.4.1` were the receiver and `v0.5.0` is the streamer.
+
 ## What works
 | | |
 |---|---|
@@ -40,7 +42,7 @@ The VTX stores every setting, also with the power off. The app cannot read the p
 
 ## Android app
 1. Connect the adapter by USB OTG and allow access to it.
-2. First time, with your own Avatar goggles (newer than 0.4.1, or build it yourself): switch goggles and VTX on, wait for the picture and tap **Use my goggles' ID**. The app only listens and reads the IDs. Then switch the goggles off and tap Start. The VTX answers both, and nothing has to be bound again. The idea comes from [timaa66](https://github.com/Fire18Parrot/AVATAR-OPENRF/issues/2). Without goggles: put the VTX in bind mode with its button and tap **Bind new VTX**. A VTX remembers one pair of goggles, so afterwards your real goggles must be bound again before they can use it.
+2. First time, with your own Avatar goggles: switch goggles and VTX on, wait for the picture and tap **Use my goggles' ID**. The app only listens and reads the IDs. Then switch the goggles off and tap Start. The VTX answers both, and nothing has to be bound again. The idea comes from [timaa66](https://github.com/Fire18Parrot/AVATAR-OPENRF/issues/2). Without goggles: put the VTX in bind mode with its button and tap **Bind new VTX**. A VTX remembers one pair of goggles, so afterwards your real goggles must be bound again before they can use it.
 3. Tap **Start** and wait about 40 seconds. Tap the picture for the menu.
 
 The app makes its own random goggles ID on its first start. Adapter power starts at the lowest level; raise it for range.
@@ -52,12 +54,12 @@ cd AVATAR-OPENRF && ./build.sh          # ./build.sh x86_64 for the emulator
 ```
 
 ## Linux AppImage
-Download `avatar-openrx-x86_64.AppImage` from the [releases](https://github.com/Fire18Parrot/AVATAR-OPENRF/releases), make it executable and double-click it: a window opens with the picture, start, record, binding and all settings. The first time, press "Allow use of the adapter", then plug the adapter in again, and bind your VTX.
+Download `avatar-openrx-x86_64.AppImage` from the [releases](https://github.com/Fire18Parrot/AVATAR-OPENRF/releases), make it executable and double-click it: a window opens with the picture, start, record, binding and all settings. The first time, press "Allow use of the adapter", then plug the adapter in again, and press "Use my goggles' ID" or bind your VTX.
 - **F11** or a double click: full screen. **Ctrl+R**: record. **F3**: receiver details over the picture (signal, losses, data rate, what each adapter does, what the VTX reports).
 - **OSD font**: choose a picture (PNG or BMP) or a Betaflight `.mcm` file. Pictures: 16 characters a row, 256 or 512 in all, or 256 or 512 below each other; every character 2:3, transparent or grey 7f7f7f around it.
 - **In a terminal** it starts the old menu instead; `avatar-openrx gui` opens the window from there. While watching in the terminal, type VTX settings, for example `res:1080:60`; `settings` lists them. Only this way needs `mpv` or `ffplay`.
 
-Needs a processor from about 2013 or newer (AVX2), and Ubuntu 22.04 or anything newer. It keeps its own goggles ID, so bind the VTX to it, or enter the IDs that the Android app shows. Build it yourself with `appimage/build.sh`.
+Needs a processor from about 2013 or newer (AVX2), and Ubuntu 22.04 or anything newer. With your own goggles, press "Use my goggles' ID" (see the Android app above). Otherwise it keeps its own goggles ID, so bind the VTX to it, or enter the IDs that the Android app shows. Build it yourself with `appimage/build.sh`.
 
 ### Second adapter
 "Use a second adapter too" (menu item 10, or `live -2`) uses another adapter as well. It only listens, and its blocks go into the same picture, so a block that one adapter loses can come from the other. Point their antennas differently for the best effect. In our test the picture stayed at 60 pictures a second while everything from the first adapter was thrown away. More range is likely, but not measured.
