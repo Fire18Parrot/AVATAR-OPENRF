@@ -27,10 +27,10 @@
     <h1>Your Avatar VTX, on your phone or PC</h1>
     <p>Watch and record a Walksnail Avatar video transmitter with the goggles off. All it takes is an RTL8812EU WiFi adapter and this free, open software.</p>
     <p class="get">
-      <a class="button" href="https://github.com/Fire18Parrot/AVATAR-OPENRF/releases/download/receiver-v0.5.0/avatar-openrx-0.5.0-arm64.apk">Download for Android</a>
-      <a class="button second" href="https://github.com/Fire18Parrot/AVATAR-OPENRF/releases/download/receiver-v0.5.0/avatar-openrx-0.5.0-x86_64.AppImage">Download for Linux</a>
+      <a class="button" href="https://github.com/Fire18Parrot/AVATAR-OPENRF/releases/download/receiver-v0.6.0/avatar-openrx-0.6.0-arm64.apk">Download for Android</a>
+      <a class="button second" href="https://github.com/Fire18Parrot/AVATAR-OPENRF/releases/download/receiver-v0.6.0/avatar-openrx-0.6.0-x86_64.AppImage">Download for Linux</a>
     </p>
-    <p class="small">Receiver 0.5.0, experimental. <a href="https://github.com/Fire18Parrot/AVATAR-OPENRF/releases">All releases and notes</a></p>
+    <p class="small">Receiver 0.6.0, experimental. <a href="https://github.com/Fire18Parrot/AVATAR-OPENRF/releases">All releases and notes</a></p>
   </div>
 
   <figure class="demo">
@@ -49,7 +49,7 @@
       </fieldset>
       <p id="verdict" aria-live="polite"></p>
     </div>
-    <figcaption>Try it: weaken the signal, then switch to QPSK. The limits are those we measured by adding noise to real recordings. The picture is a drawing, not footage.</figcaption>
+    <figcaption>Try it: weaken the signal, then switch to QPSK. The limits are those we measured by adding noise to real recordings, with the decoder before 0.6.0; the new one reads weaker signals. The picture is a drawing, not footage.</figcaption>
   </figure>
 </section>
 
@@ -64,6 +64,8 @@
     <dl>
       <dt>An RTL8812EU adapter</dt>
       <dd>USB ID 0bda:a81a. It sends and receives.</dd>
+      <dt>Or a TP-Link Archer T4U v3, experimental</dt>
+      <dd>USB ID 2357:0115 (RTL8812BU), Android only, on USB 3, 5878 MHz and 720p. Contributed and tested by timaa66; we haven’t tried it. <a href="https://github.com/Fire18Parrot/AVATAR-OPENRF/blob/main/docs/RTL8812BU.md">What works so far</a></dd>
       <dt>A second adapter, if you like</dt>
       <dd>On Linux, an RTL8822CU (0bda:c82c) can listen as well and fill in what the first one misses. An RTL8812CU or another RTL8812EU should work too, but we haven’t tried them.</dd>
       <dt>An Avatar VTX</dt>
@@ -126,8 +128,9 @@
 </section>
 
 <section class="thanks">
-  <h2>Thank you, MH1412</h2>
+  <h2>Thank you, MH1412 and timaa66</h2>
   <p>The video decoder builds on <a href="https://github.com/mh1412/Artosyn-Reverse-Engineering">MH1412’s Artosyn reverse engineering</a>, published here with their permission. Thanks also to the authors of <a href="https://github.com/snokvist/devourer">devourer</a> and <a href="https://github.com/snokvist/wifi-sdr">wifi-sdr</a>, who made this adapter usable as a radio.</p>
+  <p><a href="https://github.com/timaa66">timaa66</a> wrote the decoder in receiver 0.6.0 that reads much weaker video, and the experimental support for the TP-Link Archer T4U v3 (RTL8812BU) on Android. Using your own goggles’ ID was their idea, too.</p>
 </section>
 </main>
 
