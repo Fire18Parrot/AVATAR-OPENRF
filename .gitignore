@@ -11,3 +11,4 @@ local.properties
 *.u64
 __pycache__/
 build-appimage-stream/
+app/src/main/jniLibs/

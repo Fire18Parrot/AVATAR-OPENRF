@@ -1,0 +1,746 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e1a19b1..876c835 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -40,17 +40,18 @@ function(wsdr_add_fw name text_addr)
+   set(src ${CMAKE_CURRENT_SOURCE_DIR}/src/fw/${name}.S)
+   add_custom_command(
+     OUTPUT ${WSDR_FW_OUT}/${name}.h
+-    COMMAND ${MIPS_AS} -EL -march=mips32r2 -mips16 -mmips16e2 ${src} -o ${WSDR_FW_OUT}/${name}.o
++    COMMAND ${MIPS_AS} -EL -march=mips32r2 -mips16 -mmips16e2 -I ${CMAKE_CURRENT_SOURCE_DIR}/src/fw ${src} -o ${WSDR_FW_OUT}/${name}.o
+     COMMAND ${MIPS_LD} -EL -Ttext=${text_addr} -e _start -o ${WSDR_FW_OUT}/${name}.elf ${WSDR_FW_OUT}/${name}.o
+     COMMAND ${MIPS_OBJCOPY} -O binary -j .text ${WSDR_FW_OUT}/${name}.elf ${WSDR_FW_OUT}/${name}.bin
+     COMMAND ${CMAKE_COMMAND} -E chdir ${WSDR_FW_OUT} ${XXD} -i ${name}.bin ${name}.h
+-    DEPENDS ${src}
++    DEPENDS ${src} ${CMAKE_CURRENT_SOURCE_DIR}/src/fw/stream8822b.S
+     COMMENT "MIPS16e2 ${name} @ ${text_addr}")
+   set(WSDR_FW_HEADERS ${WSDR_FW_HEADERS} ${WSDR_FW_OUT}/${name}.h PARENT_SCOPE)
+ endfunction()
+ foreach(fw marker8822b c2hbench8822b latime8822b packbench8822b shipbench8822b stream8822b txbench8822b tx914sweep8822b txfsk8822b txlok8822b txvid8822b)
+   wsdr_add_fw(${fw} 0x80000230)
+ endforeach()
++wsdr_add_fw(stream8822b_res 0x800249c0)
+ foreach(fw marker8822c c2hbench8822c latime8822c stream8822c rfrate8822c)
+   wsdr_add_fw(${fw} 0x8003003c)
+ endforeach()
+diff --git a/src/cpu88xx.cpp b/src/cpu88xx.cpp
+index 9eac22d..7f57838 100644
+--- a/src/cpu88xx.cpp
++++ b/src/cpu88xx.cpp
+@@ -3,7 +3,10 @@
+ 
+ #include <cstring>
+ #include <stdexcept>
++#include <thread>
++#include <chrono>
+ 
++#include "stream8822b_res.h"
+ #include "hal8822b_fw.h" // devourer: array_mp_8822b_fw_nic[] (vendor NIC firmware, v30.20)
+ 
+ namespace wsdr {
+@@ -51,10 +54,12 @@ void Cpu8822b::load(const uint8_t *prog, size_t n) {
+ 
+   halt();
+   // Platform reset (halmac pltfm_reset_88xx; the 0x09 toggle is 8822B/8821C-specific).
+-  _r.m8(0x1082, 0x01, 0x00);
+-  _r.m8(0x0009, 0x40, 0x00);
+-  _r.m8(0x1082, 0x01, 0x01);
+-  _r.m8(0x0009, 0x40, 0x40);
++  if (!no_reset) {
++    _r.m8(0x1082, 0x01, 0x00);
++    _r.m8(0x0009, 0x40, 0x00);
++    _r.m8(0x1082, 0x01, 0x01);
++    _r.m8(0x0009, 0x40, 0x40);
++  }
+   _r.w32(0x1080, _r.r32(0x1080) | 0x10100u);                         // WL_PLATFORM_RST | DDMA_EN
+   _r.w16(0x0080, static_cast<uint16_t>((_r.r16(0x0080) & 0x3800) | 1)); // FWDL_EN
+ 
+@@ -70,7 +75,7 @@ void Cpu8822b::load(const uint8_t *prog, size_t n) {
+ 
+ void Cpu8822b::start() {
+   // FW_DW_RDY | IMEM/DMEM DW_OK + CHKSUM_OK (host-forged, as halmac does), FWDL_EN cleared.
+-  _r.w16(0x0080, static_cast<uint16_t>((_r.r16(0x0080) & 0x3800) | 0x4078));
++  _r.w16(0x0080, static_cast<uint16_t>((_r.r16(0x0080) & 0x3800) | (say_ready ? 0xC078 : 0x4078)));
+   _r.m8(0x001D, 0x01, 0x01);
+   _r.m8(0x0003, 0x04, 0x04);
+ }
+@@ -89,4 +94,67 @@ void Cpu8822b::dmem_read(uint32_t off, void *buf, size_t n) {
+   _r.sram_read(kStageDmem, buf, n);
+ }
+ 
++std::vector<uint8_t> Cpu8822b::resident_firmware() {
++  constexpr uint32_t kResume = 0x28, kMute = 0x4c; // in stream8822b_res.S
++  (void)vendor_prologue(); // the image is the one this was made for
++  const uint8_t *f = array_mp_8822b_fw_nic;
++  std::vector<uint8_t> v(f, f + array_mp_8822b_fw_nic_len);
++  const size_t im = 64 + le32(f + 0x24) + 8, n = le32(f + 0x30);
++  // The polling thread's first four instructions, and a debug marker (lui, addiu, sw) at the end of its loop.
++  static constexpr uint8_t kEntry[8] = {0xfd, 0x63, 0x05, 0x62, 0x04, 0xd0, 0x00, 0x68}, kMark[10] = {0x10, 0xf0, 0x21, 0x6a, 0xd0, 0xf1, 0x16, 0x4a, 0x40, 0xdb};
++  if (n != 0x249c0 || im + n + 8 != v.size() || std::memcmp(&v[im + 0x81d4], kEntry, 8) || std::memcmp(&v[im + 0x83a6], kMark, 10))
++    throw std::runtime_error("8822B firmware is not the build the resident streamer was made for");
++  std::vector<uint8_t> p(stream8822b_res_bin, stream8822b_res_bin + stream8822b_res_bin_len);
++  p.resize((p.size() + 7) & ~size_t(7), 0);
++  if (n + p.size() > 0x25000) // stays within the 4 KiB page the vendor image already uses
++    throw std::runtime_error("resident streamer too large");
++  const auto call = [&](size_t at, uint32_t to, size_t len) { // MIPS16 jal, then nops
++    for (size_t k = 0; k < len; k += 2) { v[im + at + k] = 0x00; v[im + at + k + 1] = 0x65; }
++    v[im + at] = 0x00; v[im + at + 1] = 0x18; v[im + at + 2] = uint8_t(to >> 2); v[im + at + 3] = uint8_t(to >> 10);
++  };
++  call(0x81d4, n + 4, 8);      // init
++  v[im + 0x81d8] = 0x00; v[im + 0x81d9] = 0x68; // li s0, 0
++  call(0x83a6, n + kResume, 10); // resume
++  static constexpr uint8_t kSend[4] = {0x00, 0x18, 0x77, 0x2e}; // jal 0x8000b9dc: the firmware's own messages
++  if (std::memcmp(&v[im + 0x8026], kSend, 4))
++    throw std::runtime_error("8822B firmware is not the build the resident streamer was made for");
++  call(0x8026, n + kMute, 4);
++  v.insert(v.begin() + static_cast<long>(im + n), p.begin(), p.end());
++  const size_t n2 = n + p.size();
++  for (int k = 0; k < 4; k++) v[0x30 + k] = uint8_t(n2 >> (8 * k));
++  uint16_t x = 0; // the segment's checksum: its 16-bit words XORed
++  for (size_t k = 0; k < n2; k += 2) x ^= uint16_t(v[im + k] | v[im + k + 1] << 8);
++  std::fill(v.end() - 8, v.end(), uint8_t(0)); v[v.size() - 8] = uint8_t(x); v[v.size() - 7] = uint8_t(x >> 8);
++  return v;
++}
++
++// While the CPU works on the register bus, a host write may land as the last byte the host read: the table behind the
++// trailer (stream88xx.cpp) gives that byte first.
++void Cpu8822b::arm() {
++  for (int k = 0; k < 20; k++) {
++    (void)_r.r8(0x8800 + 0xCB);
++    _r.w8(0x07C0, 0xCB);
++    if (_r.r8(0x07C0) == 0xCB)
++      return;
++  }
++  throw std::runtime_error("the capture could not be armed");
++}
++
++bool Cpu8822b::disarm() {
++  bool off = false;
++  for (int k = 0; k < 20 && !off; k++) {
++    (void)_r.r8(0x8800);
++    _r.w8(0x07C0, 0);
++    off = _r.r8(0x07C0) == 0;
++  }
++  for (int k = 0; k < 20; k++) {
++    std::this_thread::sleep_for(std::chrono::milliseconds(2));
++    uint32_t running = 1;
++    dmem_read(0x9800 + 8, &running, 4);
++    if (!running)
++      return off;
++  }
++  return false;
++}
++
+ } // namespace wsdr
+diff --git a/src/cpu88xx.h b/src/cpu88xx.h
+index 6e8f8c6..a551671 100644
+--- a/src/cpu88xx.h
++++ b/src/cpu88xx.h
+@@ -27,6 +27,15 @@ public:
+   static constexpr uint32_t kStageVerify = 0x18788000;
+   static constexpr uint32_t kStageDmem = 0x1878F000;
+   static constexpr size_t kMaxImage = 0x7000;
++  // LOCAL, for the sending experiment: load without the platform reset; report 0xC078 (the vendor firmware's "ready")
++  static inline bool no_reset = false, say_ready = false;
++  // LOCAL: the streamer runs inside the vendor firmware (stream8822b_res.S), which stays in charge of sending. The caller
++  // brings the chip up with resident_firmware() (jaguar2::fw_override_8822b) and sets this.
++  static inline bool resident = false;
++  static std::vector<uint8_t> resident_firmware(); // the vendor image with the streamer behind it and two call sites
++  // Resident only. arm(): the program starts (its state block is written). disarm(): it stops at its next bank; false: it did not.
++  void arm();
++  bool disarm();
+ 
+   explicit Cpu8822b(Reg &r) : _r(r) {}
+ 
+diff --git a/src/fw/stream8822b.S b/src/fw/stream8822b.S
+index d34e3a3..f43b384 100644
+--- a/src/fw/stream8822b.S
++++ b/src/fw/stream8822b.S
+@@ -37,6 +37,9 @@
+ # Trailer payload (RX SRAM, CPU 0xb8701018): 128 B prefix, then ten words: seq, target5, start5, end5,
+ # RX DMA pulses given (+16, see TAKEN), when each of the four data packets was taken (+20..+32), banks skipped
+ # (+36) (fpvDROID's TrailerStamps layout).
++        .ifndef RESIDENT
++        .set    STATE, 0x80201000
++        .endif
+         .set    noreorder
+         .set    mips16
+ 
+@@ -68,7 +71,9 @@
+         # 16 KiB packet in 38..49 us at USB 3. The packet so freed comes with its own start twice; the
+         # host puts it back together (stream88xx.cpp).
+         .macro  TAKEN
+-99:     lw      $2, 0x294($17)
++99:     jal     tick
++        nop
++        lw      $2, 0x294($17)
+         lui     $3, 1
+         and     $2, $3
+         beqz    $2, 97f                 # taken: done
+@@ -105,9 +110,156 @@
+         .text
+         .globl  _start
+ _start:
+-        LI32    $16, 0x80201000         # s0 = DMEM state block
++        .ifdef  RESIDENT
++# LOCAL: resident form (stream8822b_res.S): the vendor NIC firmware keeps running, and this program runs inside one of its
++# threads as a coroutine. Every wait here goes through tick, which hands the CPU back; the thread's loop calls resume on each
++# round (~2 us, ~20 us when the other thread had its turn). Interrupts stay on (the firmware's entry saves every register).
++# *+0x3c: the state block is filled in. The host starts a run with REG 0x7C0 = 0xCB and stops it with 0x7C0 = 0.
++#   +0x60..+0x6c parked a0-a3  +0x70 where to go on  +0x74, +0x78, +0x7c the thread's s0, s1, ra
++        b       idle
++        nop
++        .align  2
++        .globl  init
++init:   addiu   $sp, -24                # the thread's own first four instructions, displaced by the call
++        sw      $31, 20($sp)
++        sw      $16, 16($sp)
++        LI32    $2, STATE
++        LI32    $3, 0x800249c1          # _start: idle
++        sw      $3, 0x70($2)
++        li      $3, 0
++        sw      $3, 8($2)
++        sw      $3, 0x3c($2)
++        sw      $3, 0x40($2)
++        jr      $31
++        nop
++        .align  2
++        .globl  resume
++resume: LI32    $2, STATE
++        sw      $16, 0x74($2)
++        sw      $17, 0x78($2)
++        move    $3, $31
++        sw      $3, 0x7c($2)
++        move    $16, $2
++        lui     $17, 0xb864
++        lw      $4, 0x60($16)
++        lw      $5, 0x64($16)
++        lw      $6, 0x68($16)
++        lw      $7, 0x6c($16)
++        lw      $2, 0x70($16)
++        jr      $2
++        nop
++        .align  2
++        .globl  mute
++# In place of the firmware's call that sends its own messages to the host (0x8000b9dc). They go out through the same register
++# (0x294) and into the same RX buffer as this program's packets, one every 102.4 ms: a bank lost each time, and now and then a
++# spoilt trailer. While a run is on, both of its queues are emptied instead (read index = write index).
++mute:   LI32    $2, STATE
++        lw      $2, 8($2)
++        bnez    $2, 1f
++        nop
++        LI32    $2, 0x8000b9dd
++        jr      $2
++        nop
++1:      LI32    $2, 0x80203200
++        lbu     $3, 1703($2)
++        sb      $3, 1702($2)
++        lbu     $3, 5420($2)
++        sb      $3, 5419($2)
++        jr      $31
++        nop
++idle:   li      $2, 0
++        sw      $2, 8($16)              # not running
++        sw      $2, 0x40($16)           # and no TX slots
++wait:   jal     tick
++        nop
++        lw      $2, 0x3c($16)
++        beqz    $2, wait
++        nop
++        lbu     $2, 0x7c0($17)
++        li      $3, 1
++        and     $2, $3
++        beqz    $2, wait
++        nop
++        lw      $2, 0x3c($16)
++        srl     $2, 1
++        sw      $2, 0x40($16)           # its second bit: with TX slots
++        li      $2, 0
++        sw      $2, 0x3c($16)
++        .endif
++        b       main
++        nop
++
++# LOCAL (after AVATAR-OPENRF's framelocktx8822c.S): lets one queued packet go per TX period, on the chip's clock, while the
++# stream runs. REG 0x522 bit 4 (management queue paused) is cleared for *+0x50 fifths of a us every *+0x4c.
++# *+0x40 enable  +0x44 next event5  *+0x48 open now  +0x54, +0x58 parked a0, a1. Clobbers v0, v1, T.
++        .align  2
++tick:
++        .ifdef  RESIDENT
++        sw      $4, 0x60($16)
++        sw      $5, 0x64($16)
++        sw      $6, 0x68($16)
++        sw      $7, 0x6c($16)
++        move    $2, $31
++        sw      $2, 0x70($16)
++        .endif
++        lw      $2, 0x40($16)
++        beqz    $2, 13f
++        nop
++        sw      $4, 0x54($16)
++        sw      $5, 0x58($16)
++9:      NOW5
++        lw      $5, 0x44($16)
++        subu    $2, $2, $5
++        .ifdef  RESIDENT
++        slti    $2, -200
++        btnez   12f                     # more than 40 us to go
++        nop
++        slti    $2, 0
++        btnez   9b                      # nearly due: stay here, so that it is on time
++        nop
++        .else
++        slti    $2, 0
++        btnez   12f                     # not due yet
++        nop
++        .endif
++        lw      $4, 0x48($16)
++        bnez    $4, 11f
++        nop
++        li      $4, 0                   # open
++        sb      $4, 0x522($17)
++        li      $4, 1
++        sw      $4, 0x48($16)
++        lw      $4, 0x50($16)
++        addu    $5, $5, $4
++        sw      $5, 0x44($16)
++        b       12f
++        nop
++11:     lw      $4, 0x5c($16)           # close: *+0x5c, the bits of the queues to pause
++        sb      $4, 0x522($17)
++        li      $4, 0
++        sw      $4, 0x48($16)
++        lw      $4, 0x4c($16)
++        addu    $5, $5, $4
++        lw      $4, 0x50($16)
++        subu    $5, $5, $4
++        sw      $5, 0x44($16)
++12:     lw      $4, 0x54($16)
++        lw      $5, 0x58($16)
++13:
++        .ifdef  RESIDENT
++        lw      $2, 0x7c($16)           # back to the thread
++        lw      $17, 0x78($16)
++        lw      $16, 0x74($16)
++        jr      $2
++        .else
++        jr      $31
++        .endif
++        nop
++
++main:
++        LI32    $16, STATE         # s0 = DMEM state block
+         lui     $17, 0xb864             # s1 = MAC registers (uncached)
+-        LI32    $7, 0x80201100          # a3 = bank 0 record
++        LI32    $7, STATE + 0x100          # a3 = bank 0 record
+         LI32    $2, 0x57535431
+         sw      $2, 0($16)
+         li      $2, 0
+@@ -122,13 +274,42 @@ _start:
+         sw      $3, 0x10($16)           # t_arm
+         sll     $2, $3, 2
+         addu    $2, $2, $3
++        li      $3, 20000
++        addu    $3, $2, $3
++        .ifdef  RESIDENT
++        lw      $4, 0x44($16)           # a slot of the run before, or 0: go on in step with it
++        beqz    $4, 3f
++        nop
++        lw      $5, 0x4c($16)
++2:      subu    $6, $4, $3
++        slti    $6, 0
++        bteqz   4f
++        nop
++        addu    $4, $4, $5
++        b       2b
++        nop
++4:      move    $3, $4
++3:
++        .endif
++        sw      $3, 0x44($16)           # first TX slot 4 ms after the arm (or the next one in step)
+         lw      $4, 0x18($16)
+         addu    $2, $2, $4
+         lw      $4, 0x1c($16)
+         addu    $2, $2, $4
+         sw      $2, 0x0c($16)           # target5 = 5 t_arm + period5 + guard5
+ 
+-bank:   lw      $3, 0x24($16)
++bank:
++        .ifdef  RESIDENT
++        lbu     $2, 0x7c0($17)
++        li      $3, 1
++        and     $2, $3
++        bnez    $2, 3f
++        nop
++        b       idle
++        nop
++3:
++        .endif
++        lw      $3, 0x24($16)
+         beqz    $3, 5f
+         li      $3, 0xcb
+         sb      $3, 0x7c0($17)          # gapped: arm, the writer restarts at bank 0
+@@ -163,7 +344,9 @@ bank:   lw      $3, 0x24($16)
+         li      $2, 0x40
+         xor     $7, $2                  # other bank record (continuous only: gapped seeds skip5 = 0)
+         b       5b
+-2:      NOW5
++2:      jal     tick
++        nop
++        NOW5
+         subu    $2, $2, $5
+         slti    $2, 0                   # T = now5 < target5
+         btnez   2b
+@@ -183,7 +366,7 @@ bank:   lw      $3, 0x24($16)
+         # The prefix to DMEM, unrolled: everything from here to packet 0's request delays every packet of the
+         # bank. A store to DMEM is cheap, one to the trailer (RX SRAM) takes the bus: that copy waits for packet 0
+         # to be in flight (below). MEASURED: the bank ships ~3 us sooner (177.5 -> 174.4 us mean at 40 MS/s).
+-        LI32    $6, 0x80201200          # a2 = the prefix's place in DMEM
++        LI32    $6, STATE + 0x200          # a2 = the prefix's place in DMEM
+         .set    off, 0
+         .rept   32
+         lw      $2, off($4)
+@@ -208,7 +391,7 @@ bank:   lw      $3, 0x24($16)
+         REQUEST
+         cmpi    $5, 4
+         btnez   7f
+-        LI32    $6, 0x80201200          # packet 0 is in flight: the prefix on to the trailer meanwhile
++        LI32    $6, STATE + 0x200          # packet 0 is in flight: the prefix on to the trailer meanwhile
+         LI32    $3, 0xb8701018
+         li      $5, 32
+ 8:      lw      $2, 0($6)
+diff --git a/src/fw/stream8822b_res.S b/src/fw/stream8822b_res.S
+new file mode 100644
+index 0000000..20c0a8f
+--- /dev/null
++++ b/src/fw/stream8822b_res.S
+@@ -0,0 +1,7 @@
++# SPDX-License-Identifier: GPL-2.0-only
++# stream8822b.S inside the vendor NIC firmware (v30.20), linked behind its last byte (IMEM 0x249c0). Two places of the
++# firmware's polling thread (0x800081d4) call it: its entry (init) and, over a debug marker, its loop (resume): cpu88xx.cpp.
++# Its state is at DMEM 0x9800: past the firmware's BSS (ends 0x94e0), before its thread stacks (from 0xa800).
++        .set    RESIDENT, 1
++        .set    STATE, 0x80209800
++        .include "stream8822b.S"
+diff --git a/src/stream88xx.cpp b/src/stream88xx.cpp
+index 79b4e8a..445e4c8 100644
+--- a/src/stream88xx.cpp
++++ b/src/stream88xx.cpp
+@@ -21,8 +21,9 @@ namespace wsdr {
+ namespace {
+ using clk = std::chrono::steady_clock;
+ 
+-constexpr uint32_t kStateOff = 0x1000;  // DMEM offset of the program's state block
+-constexpr uint32_t kRecOff = 0x1100;    // bank records (0x40 apart)
++// DMEM offset of the program's state block, and of the bank records (0x40 apart) (LOCAL: another place inside the vendor firmware)
++#define kStateOff (Cpu8822b::resident ? 0x9800u : 0x1000u)
++#define kRecOff (kStateOff + 0x100u)
+ constexpr uint32_t kMagic = 0x57535431u;
+ constexpr uint32_t kTrailerOcp = 0x18701000u; // RX SRAM; C2H address 0x1000
+ // Live gain: byte i = i, in the trailer's page past the trailer. start() leaves the packet-buffer debug
+@@ -167,7 +168,7 @@ StreamStats Stream8822b::run(const std::function<bool(const uint8_t *, const Ban
+   struct {
+     uint16_t reg;
+     uint8_t keep; // bit 7 of the byte, not IGI
+-  } igi_reg[2] = {{0x0C50, 0}, {0x0E50, 0}};
++  } igi_reg[3] = {{0x0C50, 0}, {0x0E50, 0}, {0x093E, 0}}; // LOCAL: the third: bits 23:16 of 0x93c, high half 1 or 2: the sending antenna
+   enum class Op : uint8_t { Tab, Write, Check };
+   struct Step {
+     Op op;
+@@ -176,6 +177,8 @@ StreamStats Stream8822b::run(const std::function<bool(const uint8_t *, const Ban
+   static constexpr Step kBoth[] = {{Op::Tab, 0}, {Op::Write, 0}, {Op::Write, 1}, {Op::Check, 0}, {Op::Check, 1}};
+   static constexpr Step kEach[] = {{Op::Tab, 0}, {Op::Write, 0}, {Op::Check, 0},
+                                    {Op::Tab, 1}, {Op::Write, 1}, {Op::Check, 1}};
++  static constexpr Step kTx[] = {{Op::Tab, 2}, {Op::Write, 2}, {Op::Check, 2}};
++  std::span<const Step> prog_gain = kBoth; int tx_applied = 0, tx_want = 0; bool txing = false;
+   const bool live = _c.live_igi && _c.la.igi >= 0 && !_c.gapped && !_c.synthetic;
+   std::span<const Step> prog = kBoth;
+   int live_ph = -1, live_want = 0, live_applied = 0, live_fails = 0;
+@@ -188,14 +191,17 @@ StreamStats Stream8822b::run(const std::function<bool(const uint8_t *, const Ban
+   const auto live_gain = [&](uint64_t seq) {
+     if (live_ph < 0) {
+       const int w = _c.live_igi->load(std::memory_order_relaxed) & 0x7F;
+-      if (w == live_applied)
+-        return;
++      if (w == live_applied) { // the gain comes first, then the antenna
++        const int t = _c.live_tx ? _c.live_tx->load(std::memory_order_relaxed) : 0;
++        if (t < 0 || t == tx_applied) return;
++        tx_want = t; txing = true; prog = kTx; live_ph = live_fails = 0;
++      } else { txing = false; prog = prog_gain;
+       live_want = w;
+-      live_ph = live_fails = 0;
++      live_ph = live_fails = 0; }
+     }
+     const Step &op = prog[live_ph];
+     const auto &g = igi_reg[op.reg];
+-    const uint8_t v = static_cast<uint8_t>(live_want | g.keep);
++    const uint8_t v = txing ? static_cast<uint8_t>(g.keep | (tx_want ? 0x20 : 0x10)) : static_cast<uint8_t>(live_want | g.keep);
+     // Again from this register's table read: its write needs the table byte as the last control-IN data.
+     const auto again = [&] {
+       while (prog[live_ph].op != Op::Tab)
+@@ -208,6 +214,7 @@ StreamStats Stream8822b::run(const std::function<bool(const uint8_t *, const Ban
+         live_ph++;
+         break;
+       case Op::Write:
++        if (txing) { r.w8(g.reg, v); live_ph++; break; }
+         mixed = true; // (before the write: a refused one may still have landed)
+         write_bound = seq + rd.ready() / 5 + 3;
+         r.w8(g.reg, v);
+@@ -216,12 +223,13 @@ StreamStats Stream8822b::run(const std::function<bool(const uint8_t *, const Ban
+       case Op::Check:
+         if (r.r8(g.reg) == v) {
+           if (++live_ph == static_cast<int>(prog.size())) {
+-            live_applied = live_want;
++            if (txing) tx_applied = tx_want; else live_applied = live_want;
+             live_ph = -1;
+           }
+           break;
+         }
+-        if (++live_fails > 16)
++        if (++live_fails > 16 && txing) { _c.live_tx->store(-1); live_ph = -1; break; }
++        if (live_fails > 16)
+           throw std::runtime_error("live gain: the IGI write does not hold"); // a restart sets it (la.igi)
+         again();
+       }
+@@ -232,7 +240,8 @@ StreamStats Stream8822b::run(const std::function<bool(const uint8_t *, const Ban
+       // and then refuses one of these EP0 transfers (LIBUSB_ERROR_PIPE) while bulk-IN goes on. Ending the run
+       // for it cost a restart; the same step goes again with the next bank, within the same 16 tries. (An
+       // adapter that is gone fails them all, and bulk-IN with them.) Only a refusal: anything else ends the run.
+-      if (++live_fails > 16)
++      if (++live_fails > 16 && txing) { _c.live_tx->store(-1); live_ph = -1; return; }
++      if (live_fails > 16)
+         throw;
+       if (_c.gain_retries)
+         _c.gain_retries->fetch_add(1, std::memory_order_relaxed);
+@@ -247,7 +256,8 @@ StreamStats Stream8822b::run(const std::function<bool(const uint8_t *, const Ban
+   };
+   // The whole start sequence; repeatable (load() halts and platform-resets the CPU first).
+   const auto start = [&](bool rxdma_cycle = false) {
+-    cpu.load(stream8822b_bin, stream8822b_bin_len);
++    if (Cpu8822b::resident) { if (!cpu.disarm()) throw std::runtime_error("the resident program does not answer"); }
++    else cpu.load(stream8822b_bin, stream8822b_bin_len);
+     mark(&Marks::loaded);
+     // MEASURED (2026-11-30, USB 3, ~1 per 25-90 s at any rate): the MAC RX DMA can wedge mid-transfer;
+     // bulk-IN then gets nothing, and a CPU reload does not bring it back (a re-open did). Cycling
+@@ -262,9 +272,13 @@ StreamStats Stream8822b::run(const std::function<bool(const uint8_t *, const Ban
+     }
+     rx->apply(true); // MAC RX on, no frames accepted: the LA writer needs it
+     la.configure(la_cfg);
+-    for (auto &g : igi_reg)
+-      g.keep = r.r8(g.reg) & 0x80;
+-    prog = igi_reg[0].keep == igi_reg[1].keep ? std::span<const Step>(kBoth) : std::span<const Step>(kEach);
++    if (_c.before_start)
++      _c.before_start();
++    for (int i = 0; i < 2; i++)
++      igi_reg[i].keep = r.r8(igi_reg[i].reg) & 0x80;
++    if (_c.live_tx) { const uint8_t v = r.r8(igi_reg[2].reg); igi_reg[2].keep = v & 0x0f; if (v >> 4 != 1 && v >> 4 != 2) _c.live_tx->store(-1); else tx_applied = (v >> 4) - 1; } // (a restart finds the antenna as it was)
++    txing = false;
++    prog = prog_gain = igi_reg[0].keep == igi_reg[1].keep ? std::span<const Step>(kBoth) : std::span<const Step>(kEach);
+     live_ph = -1;
+     live_applied = _c.la.igi;
+     mixed = false;
+@@ -281,9 +295,15 @@ StreamStats Stream8822b::run(const std::function<bool(const uint8_t *, const Ban
+     r.sram_write(kTrailerOcp, trl, sizeof trl);
+ 
+     // +0x28 the RX DMA pulse limit (us), +0x2C its clock, +0x30 the pulses given, +0x34 skip5, +0x38 the banks skipped
+-    uint32_t state[15] = {0, 0, 0, 0, 0, _c.synthetic ? 0u : 1u, period5, static_cast<uint32_t>(guard5), 0,
++    uint32_t state[24] = {0, 0, 0, 0, 0, _c.synthetic ? 0u : 1u, period5, static_cast<uint32_t>(guard5), 0,
+                           _c.gapped ? 1u : 0u, _c.rxdma_pulse_us, 0, 0, skip5, 0};
+     std::memcpy(&state[8], data_desc, 4);
++    state[16] = _c.tx_period5 && !_c.gapped && !_c.synthetic; // +0x40.. (stream8822b.S, tick)
++    state[17] = Cpu8822b::resident && state[16] ? _c.tx_grid5 : 0;
++    state[19] = _c.tx_period5;
++    state[20] = _c.tx_open5;
++    state[23] = _c.tx_close;
++    if (Cpu8822b::resident) { state[15] = state[16] ? 3 : 1; state[16] = 0; } // (the program turns the slots on itself)
+     cpu.dmem_write(kStateOff, state, sizeof state);
+     uint32_t rec[2][16] = {};
+     for (int b = 0; b < 2; b++) {
+@@ -295,6 +315,13 @@ StreamStats Stream8822b::run(const std::function<bool(const uint8_t *, const Ban
+       }
+     }
+     cpu.dmem_write(kRecOff, rec, sizeof rec);
++    if (Cpu8822b::resident) { // with the firmware running: make sure it got there
++      uint32_t s2[24], r2[2][16];
++      cpu.dmem_read(kStateOff, s2, sizeof s2);
++      cpu.dmem_read(kRecOff, r2, sizeof r2);
++      if (std::memcmp(s2, state, sizeof s2) || std::memcmp(r2, rec, sizeof r2))
++        throw std::runtime_error("the resident program's settings did not arrive");
++    }
+     { // the last SRAM access before the CPU starts: it leaves the debug window on the table's page
+       uint8_t tab[256];
+       for (int i = 0; i < 256; i++)
+@@ -312,7 +339,7 @@ StreamStats Stream8822b::run(const std::function<bool(const uint8_t *, const Ban
+     st.depth = static_cast<unsigned>(rd.depth());
+     rd.drain(_c.drain_ms);
+     mark(&Marks::posted);
+-    cpu.start();
++    if (Cpu8822b::resident) cpu.arm(); else cpu.start();
+     // Now and then (~1 start in 30, issue #2) the CPU stalls at its first MAC-register access (the LA
+     // arm) until the host itself reads the MAC block; a read of 0x0003 or 0x0080 does not release it.
+     // MEASURED: a stalled CPU armed exactly at the host's next 0x0568 read, ~20 ms later; polling
+@@ -364,6 +391,7 @@ StreamStats Stream8822b::run(const std::function<bool(const uint8_t *, const Ban
+     // kDropShare-th of the banks of the last kDropWindowS (64 banks at least) would then be dropped.
+     const uint32_t window = std::max<uint32_t>(64, static_cast<uint32_t>(kDropWindowS * 1e6 / period_us()));
+     std::deque<uint32_t> recent; // the banks dropped within the window
++    int garbled = 0; // LOCAL: spoilt trailers in a row
+     const auto may_drop = [&](uint32_t seq) {
+       if (!_c.drop_late)
+         return false;
+@@ -421,7 +449,7 @@ StreamStats Stream8822b::run(const std::function<bool(const uint8_t *, const Ban
+             std::fprintf(stderr, "stream: no first packet in %u ms%s, starting again%s\n", first_ms,
+                          stalled ? " (RX-DMA stall)" : "", why.c_str());
+             st.start_retries++;
+-            cpu.halt();
++            if (!Cpu8822b::resident) cpu.halt();
+             rd.stop();
+             start(true);
+             continue;
+@@ -502,6 +530,29 @@ StreamStats Stream8822b::run(const std::function<bool(const uint8_t *, const Ban
+           continue;
+         }
+         bool trailer = part == 4;
++        // LOCAL: a trailer that came twice (the one before, once more: a pulse on a packet this short sends all of it again), or
++        // one with nonsense in it. The first is passed over; the second costs its bank. A few in a row end the run as before.
++        if (_c.drop_late && static_cast<size_t>(pl) == 24 + kTrailerPayload && std::memcmp(pd, trl_desc, 12) == 0) {
++          uint32_t n;
++          TrailerStamps t0;
++          std::memcpy(&t0, pd + 24 + kPrefix, sizeof t0);
++          n = t0.seq;
++          // (its count of skipped banks only grows, and by no more than the banks passed over: one spoilt in part shows there)
++          const bool twice = seq && n == seq - 1, sane = n >= seq && n - seq <= window && t0.skipped >= st.skipped && t0.skipped - st.skipped <= n - seq + 8;
++          if (twice || (!sane && ++garbled <= 4)) {
++            st.oddtrailers++;
++            if (st.oddtrailers <= 5)
++              std::fprintf(stderr, "stream: bank %u part %d: %s trailer (says %u)\n", seq, part, twice ? "a second" : "a spoilt", n);
++            rd.release();
++            if (twice || part < 4)
++              continue;
++            overrun("bank " + std::to_string(seq) + ": its trailer came spoilt");
++            part = 5;
++            continue;
++          }
++          if (sane)
++            garbled = 0;
++        }
+         // The trailer a part early: an overrun made the chip end the bank short (the trailer still says
+         // which bank it ends). The bank is incomplete.
+         if (!trailer && static_cast<size_t>(pl) == 24 + kTrailerPayload && std::memcmp(pd, trl_desc, 12) == 0) {
+@@ -550,7 +601,7 @@ StreamStats Stream8822b::run(const std::function<bool(const uint8_t *, const Ban
+             // ones, whole and on time. Otherwise the packets read since the last trailer may be several banks'
+             // and every bank up to this one is dropped. A jump back, or past the drop window, ends the run.
+             const uint32_t jump = ts.seq - seq, chip = ts.skipped - st.skipped;
+-            if (!_c.drop_late || chip > jump || jump > window)
++            if (!_c.drop_late || chip > jump + 8 || jump > window)
+               throw std::runtime_error("trailer seq " + std::to_string(ts.seq) + " != " + std::to_string(seq));
+             const bool whole = drop_why.empty() && chip == jump;
+             for (uint32_t i = seq; i != ts.seq; i++) {
+@@ -578,6 +629,19 @@ StreamStats Stream8822b::run(const std::function<bool(const uint8_t *, const Ban
+             st.skipped = ts.skipped;
+             overrun("bank " + std::to_string(seq) + ": the chip's skip count moved without a seq jump");
+           }
++          bi.due5 = ts.target5;
++          { // as stream8822b.S works it out
++            const uint32_t arm5 = ts.target5 - (seq + 1) * period5 - static_cast<uint32_t>(guard5);
++            uint32_t e = arm5 + 20000;
++            if (Cpu8822b::resident && _c.tx_grid5 && _c.tx_period5) {
++              uint32_t g = _c.tx_grid5;
++              if (static_cast<int32_t>(g - e) < 0) g += (e - g + _c.tx_period5 - 1) / _c.tx_period5 * _c.tx_period5;
++              e = g;
++            }
++            bi.slot5 = e;
++            bi.first5 = static_cast<int32_t>(e - arm5);
++          }
++          bi.end5 = ts.end5;
+           bi.late_us = static_cast<int32_t>(ts.start5 - ts.target5) / 5.0;
+           bi.ship_us = static_cast<int32_t>(ts.end5 - ts.start5) / 5.0;
+           bi.end_us = static_cast<int32_t>(ts.end5 - ts.target5) / 5.0;
+@@ -629,7 +693,8 @@ StreamStats Stream8822b::run(const std::function<bool(const uint8_t *, const Ban
+   st.wall_s = std::chrono::duration<double>(clk::now() - t0).count();
+   mark(&Marks::stopping);
+   try {
+-    cpu.halt();
++    if (Cpu8822b::resident) { if (!cpu.disarm() && st.error.empty()) st.error = "the resident program did not stop"; }
++    else cpu.halt();
+   } catch (...) {
+   }
+   mark(&Marks::halted);
+diff --git a/src/stream88xx.h b/src/stream88xx.h
+index abf0ebd..91f3c6f 100644
+--- a/src/stream88xx.h
++++ b/src/stream88xx.h
+@@ -47,6 +47,8 @@ struct StreamCfg {
+   // 8822B, continuous, la.igi >= 0: the stream follows this IGI while it runs, no restart (FINDINGS
+   // "Gain changes while streaming"). Stream8822c ignores it.
+   const std::atomic<int> *live_igi = nullptr;
++  // LOCAL: with live_igi: the antenna that sends one-stream packets, 0 path A, 1 path B (0x93c[31:20] = 1 or 2, as rtw88's rtw8822b_config_trx_mode). Changed by the same read, write, check as the gain. Set to -1 by the stream when the chip does not take it.
++  std::atomic<int> *live_tx = nullptr;
+   std::atomic<unsigned> *gain_retries = nullptr; // counts live-gain transfers the chip refused (each sent again)
+   // 8822B: bulk-IN is drained this long after the transfers are posted, before the CPU starts. 30 ms
+   // after a bring-up or a re-open; the Receiver uses 10 after a fault (kFaultDrainMs, measured); a sweep
+@@ -79,6 +81,10 @@ struct StreamCfg {
+   // ~350 us at high speed. The Receiver sets 100 once a run has met the stall (StreamStats::stalls).
+   // Stream8822c ignores it.
+   unsigned rxdma_pulse_us = 0;
++  // LOCAL (8822B, continuous): the on-chip program opens the management TX queue for tx_open5 every tx_period5 (fifths
++  // of a us), first 4 ms after the arm, so queued packets leave on the chip's clock. 0: off.
++  uint32_t tx_period5 = 0, tx_open5 = 0, tx_close = 0x10, tx_grid5 = 0; // (tx_grid5: a slot of an earlier run on the chip's clock: go on in step with it; 0: anew) (tx_close: what 0x522 holds while closed)
++  std::function<void()> before_start; // LOCAL: once the chip is set up, before its CPU starts
+   // Experiments only (fast-retune-probe, src/wsdr_hop.cpp); both off by default.
+   Marks *marks = nullptr;         // 8822B: timestamps of the start and stop phases
+   std::vector<uint32_t> tab_words; // 8822B: written after the live-gain table; while the stream runs register
+@@ -91,6 +97,9 @@ constexpr size_t kTabWordsMax = (0x9000 - kTabWordsReg) / 4;
+ 
+ struct BankInfo {
+   uint32_t seq = 0;
++  uint32_t slot5 = 0;      // LOCAL: the chip's clock at this run's first TX slot
++  int32_t first5 = 20000;  // LOCAL: the same, after the arm
++  uint32_t due5 = 0, end5 = 0; // LOCAL: chip clock (fifths of a us): when the bank was due, when it had gone
+   int bank = 0;            // 0 / 1 (seq & 1)
+   double late_us = 0;      // shipping start - bank due time
+   double ship_us = 0;      // data packets, start to end
+@@ -112,6 +121,7 @@ struct StreamStats {
+   unsigned skipped = 0;    // banks the on-chip program skipped (StreamCfg::skip_late_us)
+   unsigned stalls = 0;     // timeouts with the C2H request still pending in 0x294: the RX-DMA stall
+   unsigned rx_pulses = 0;  // RX DMA pulses the onboard program gave (StreamCfg::rxdma_pulse_us), as of the last trailer
++  unsigned oddtrailers = 0; // LOCAL: trailers that came twice or spoilt
+   unsigned mended = 0;     // packets that came with their start twice after such a pulse, put back together
+   double late_max_us = 0, ship_max_us = 0, end_max_us = 0;
+   double wall_s = 0;
+diff --git a/external/devourer/src/jaguar2/HalmacJaguar2Fw.cpp b/external/devourer/src/jaguar2/HalmacJaguar2Fw.cpp
+index 07c1bba..1dc84ad 100644
+--- a/external/devourer/src/jaguar2/HalmacJaguar2Fw.cpp
++++ b/external/devourer/src/jaguar2/HalmacJaguar2Fw.cpp
+@@ -50,6 +50,10 @@ bool HalmacJaguar2Fw::download_default_firmware() {
+   if (_variant == ChipVariant::C8822B) {
+     fw = array_mp_8822b_fw_nic;
+     fw_len = array_mp_8822b_fw_nic_len;
++    if (!fw_override_8822b.empty()) {
++      fw = fw_override_8822b.data();
++      fw_len = fw_override_8822b.size();
++    }
+   }
+ #endif
+   if (fw == nullptr) {
+diff --git a/external/devourer/src/jaguar2/HalmacJaguar2Fw.h b/external/devourer/src/jaguar2/HalmacJaguar2Fw.h
+index edc2833..7e5be8d 100644
+--- a/external/devourer/src/jaguar2/HalmacJaguar2Fw.h
++++ b/external/devourer/src/jaguar2/HalmacJaguar2Fw.h
+@@ -3,6 +3,7 @@
+ 
+ #include <cstddef>
+ #include <cstdint>
++#include <vector>
+ 
+ #include "AdapterHealth.h"
+ #include "logger.h"
+@@ -11,6 +12,9 @@
+ 
+ namespace jaguar2 {
+ 
++/* LOCAL: when not empty, this image goes into an 8822B instead of the bundled one. */
++inline std::vector<uint8_t> fw_override_8822b;
++
+ /* HalmacJaguar2Fw — the RTL8822B firmware-download (DLFW) state machine. The
+  * HalMAC 88xx DLFW code (halmac_fw_88xx.c) is byte-identical between the
+  * rtl88x2bu and rtl88x2cu trees and the DLFW register addresses match, so this
