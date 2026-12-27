@@ -29,6 +29,6 @@ unset QT_STYLE_OVERRIDE QT_QPA_PLATFORMTHEME; QT_QPA_PLATFORM="${QT_QPA_PLATFORM
 [ "$1" = test ] && { shift; exec "$d/bin/stream_test" "$d/share/avatar-stream/assets" "$@"; }   # sends nothing
 exec python3 "$d/share/avatar-stream/avatar-stream" "$@"
 S
-chmod +x "$A/AppRun" "$A"/usr/bin/*; cp "$R/appimage/avatar-openrx.svg" "$A/avatar-stream.svg"
+chmod +x "$A/AppRun" "$A"/usr/bin/*; cp "$R/appimage/avatar-openrx.png" "$A/avatar-stream.png"
 printf '[Desktop Entry]\nType=Application\nName=avatar-stream\nComment=Show a picture, a video or your screen on Avatar goggles with an RTL8812EU adapter\nExec=avatar-stream\nIcon=avatar-stream\nCategories=AudioVideo;Video;\nTerminal=false\n' > "$A/avatar-stream.desktop"
 cd "$O"; ARCH=x86_64 "${APPIMAGETOOL:-appimagetool}" --no-appstream AppDir avatar-stream-x86_64.AppImage; ls -l avatar-stream-x86_64.AppImage

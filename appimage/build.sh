@@ -22,5 +22,5 @@ printf '#!/bin/sh\nd=$(dirname "$(readlink -f "$0")"); unset QT_PLUGIN_PATH QT_S
 cp "$R/appimage/avatar-openrx" "$A/usr/bin/"; chmod +x "$A"/usr/bin/*
 cp "$R"/app/src/main/assets/{tables,beacons,commands}.bin "$A/usr/share/avatar-openrx/"; cp "$R"/app/src/main/assets/osd/* "$A/usr/share/avatar-openrx/osd/"; cp "$R"/{LICENSE,THIRD_PARTY_NOTICES.md} "$A/usr/share/doc/avatar-openrx/"
 sed -i 's#^H=.*#H=$(cd "$(dirname "$(readlink -f "$0")")/../.." \&\& pwd); L=$H/usr/bin/live; A=$H/usr/share/avatar-openrx#' "$A/usr/bin/avatar-openrx"
-ln -sf usr/bin/avatar-openrx "$A/AppRun"; cp "$R/appimage/avatar-openrx.svg" "$A/"; cp "$R/appimage/avatar-openrx.desktop" "$A/"
+ln -sf usr/bin/avatar-openrx "$A/AppRun"; cp "$R/appimage/avatar-openrx.png" "$A/"; cp "$R/appimage/avatar-openrx.desktop" "$A/"
 cd "$O"; ARCH=x86_64 "${APPIMAGETOOL:-appimagetool}" --no-appstream AppDir avatar-openrx-x86_64.AppImage; ls -l avatar-openrx-x86_64.AppImage

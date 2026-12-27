@@ -51,6 +51,11 @@ MIT License, by way of the repository above.
   (sending in step with the captures). `native/fw` holds its assembled on-chip programs.
 - [libusb](https://github.com/libusb/libusb) (submodule, unmodified): LGPL-2.1-or-later.
 
+## Only in the Android app: RTL8812BU (`libt4u.so`)
+
+Built from `native/t4u` by timaa66 with [wifi-sdr](https://github.com/gilankpam/wifi-sdr), revision 3cb238e, and its devourer submodule, both GPL-2.0 and
+changed by `native/t4u/radio/changes.patch`. `native/t4u/get_radio.sh` fetches exactly this source, `native/t4u/build.sh` builds the library.
+
 ## Only in the Linux AppImage
 
 - [Qt 6](https://www.qt.io) (Ubuntu 22.04's packages, unmodified), used under GPL-2.0. Source: `apt source qt6-base qt6-wayland` on Ubuntu 22.04.

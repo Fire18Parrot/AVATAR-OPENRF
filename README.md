@@ -18,7 +18,7 @@ The receiver (Android app and Linux window) and the streamer are two programs wi
 |---|---|
 | Second adapter (Linux) | an RTL8822CU (0bda:c82c) as an extra receiver, see below. RTL8812CU (0bda:c812) or a second RTL8812EU should work too, but are untested |
 | Adapter | RTL8812EU (USB ID 0bda:a81a) for sending and receiving |
-| RTL8812BU | experimental, Android only: TP-Link Archer T4U v3 (2357:0115) on USB 3, 5878 MHz, 720p. Contributed and tested by timaa66 with one adapter; needs an extra build step, see [docs/RTL8812BU.md](docs/RTL8812BU.md). For Windows there is their [browser viewer](https://github.com/Fire18Parrot/AVATAR-OPENRF/issues/2) |
+| RTL8812BU | experimental, Android only: TP-Link Archer T4U v3 (2357:0115) on USB 3, 5878 MHz, 720p. Contributed and tested by timaa66 with one adapter; in our app since receiver 0.6.0, not tested by us, see [docs/RTL8812BU.md](docs/RTL8812BU.md). For Windows there is their [browser viewer](https://github.com/Fire18Parrot/AVATAR-OPENRF/issues/2) |
 | VTX tested | Avatar V2 1S, Avatar V2 HD kit (single antenna) |
 | Phone tested | Poco F4 GT (arm64, Android 10 or later needed) |
 | Video | 720p60, 720p100, 1080p60, 1080p100; about 1.3 Mbit/s; with "More video data" (experimental) 2-4 Mbit/s, or about 8 Mbit/s with two adapters on Linux |
@@ -128,6 +128,8 @@ Want to use an SDR or another WiFi adapter? [docs/PORTING.md](docs/PORTING.md) e
 
 ## Thanks
 A big thank you to [MH1412](https://github.com/mh1412): the video decoder builds on their Artosyn reverse engineering, and they kindly agreed to it being published here.[^mh1412] Thanks also to the authors of [devourer](https://github.com/snokvist/devourer) and [wifi-sdr](https://github.com/snokvist/wifi-sdr), which make the adapter usable as a radio.
+
+Thank you to [timaa66](https://github.com/timaa66) for the decoder that reads much weaker video ([#3](https://github.com/Fire18Parrot/AVATAR-OPENRF/pull/3)), the RTL8812BU receiver ([#4](https://github.com/Fire18Parrot/AVATAR-OPENRF/pull/4)) and the idea of using your own goggles' ID ([#2](https://github.com/Fire18Parrot/AVATAR-OPENRF/issues/2)).
 
 ## Licence
 GPL-2.0-only, see [LICENSE](LICENSE). Exceptions and other people's parts: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Not connected with Caddx, Walksnail or Artosyn; the names are used only to say what this works with.

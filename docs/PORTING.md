@@ -59,7 +59,7 @@ Receive-only does not work: the VTX stops its video 2 to 3 seconds after the las
 | 4 | 64QAM | 22-24 dB |
 | 5 | 64QAM, rate 2/3 | the decoder cannot read it |
 
-The dB values come from noise added to recordings with 8 of 12 symbols per block. Complete blocks should do better. Do not switch often between values: the VTX changes its video rate each time, and patterns that did so made it drop out. A steady 2 is the safe start.
+The dB values come from noise added to recordings with 8 of 12 symbols per block, read with the decoder before receiver 0.6.0 (the newer one: see below). Complete blocks should do better. Do not switch often between values: the VTX changes its video rate each time, and patterns that did so made it drop out. A steady 2 is the safe start.
 
 `native/tools/weak_check.cpp` measures the limit with calculated blocks, both antennas equally strong, no radio needed: QPSK reads from 1 dB, 16QAM from 6 dB. What stopped both at about 8 dB before was not the code but the choice between the two pilot combs, made symbol by symbol. It is now made once for the whole block, and a block that fails is read again with one channel for all its symbols.
 
@@ -133,11 +133,12 @@ If it does not work:
 
 ## 8. RTL8812BU
 
-A likely next adapter. [wifi-sdr](https://github.com/snokvist/wifi-sdr) measured 40 MS/s from both antennas without gaps on USB 3, enough for complete blocks. What is missing:
-- sending in step with receiving: `framelocktx8822c.S` does this on the RTL8812EU and has no version for the BU's 8822B chip
-- proof that the BU can send while it captures; nobody has tested this here
-- a host class in place of `FrameLock` in `framelock_tx.h`
+Done by timaa66 for Android, experimental: 5878 MHz, 720p, one TP-Link Archer T4U v3. The code is in `native/t4u`; what works, what they learned and the open questions are in [RTL8812BU.md](RTL8812BU.md). Useful for any other radio, too:
+- it captures 20 MS/s from both antennas without gaps on USB 3, so every block is read whole
+- sending in step with receiving is a small program inside the adapter's own firmware (`native/t4u/radio/changes.patch`), the counterpart of `framelocktx8822c.S` for the 8822B chip
 - the capture format differs: antenna B is in other bits (I 24-35, Q 36-47)
+
+Not done: Linux, binding, VTX commands, other channels.
 
 ## 9. The other direction: sending to the goggles
 

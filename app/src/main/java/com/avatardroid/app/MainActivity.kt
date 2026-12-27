@@ -604,8 +604,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 override fun onStopTrackingTouch(b: SeekBar) {}
             }) }; add(power, 0)
         add(text(12f, SOFT).apply { text = "More power helps the VTX hear the app from further away. It does not improve the picture. Use only what your local rules allow." }, 0)
-        more = Switch(this).apply { text = "More video data"; setTextColor(Color.WHITE); isChecked = store().getBoolean("more", false); setOnCheckedChangeListener { _, on -> store().edit().putBoolean("more", on).apply(); Native.quality(on) } }; add(more, 10)
-        add(text(12f, SOFT).apply { text = "Automatic with the Archer T4U: the sharper picture while the signal is strong, less data as soon as it fades. Off: always less data. If the picture does not come back after a break, switch the VTX off and on." }, 0)
+        more = Switch(this).apply { text = "More video data (experimental)"; setTextColor(Color.WHITE); isChecked = store().getBoolean("more", false); setOnCheckedChangeListener { _, on -> store().edit().putBoolean("more", on).apply(); Native.quality(on) } }; add(more, 10)
+        add(text(12f, SOFT).apply { text = "RTL8812EU: 3-4 Mbit/s, a sharper picture with fewer frames a second, and it may drop out. Archer T4U: automatic, the sharper picture only while the signal is strong. If the picture does not come back after a break, switch the VTX off and on." }, 0)
         setPower(power.progress); Native.quality(more.isChecked)
         showOsd = Switch(this).apply { text = "Flight controller OSD"; setTextColor(Color.WHITE); isChecked = store().getBoolean("osd", true); setOnCheckedChangeListener { _, on -> store().edit().putBoolean("osd", on).apply() } }; add(showOsd, 14)
         fun part(t: String, note: String, vararg rows: SettingRow) {

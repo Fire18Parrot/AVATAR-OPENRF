@@ -53,7 +53,7 @@ bash native/t4u/get_radio.sh      # fetches wifi-sdr and devourer, applies nativ
 ANDROID_HOME=... bash native/t4u/build.sh
 ```
 
-Then build the app as usual. Without these steps it builds too, but says that it has no support for this adapter.
+Then build the app as usual. Without these steps it builds too, but says that it has no support for this adapter. The app in our releases includes it since receiver 0.6.0.
 
 ## Use
 
