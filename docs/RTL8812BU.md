@@ -1,6 +1,6 @@
 # RTL8812BU: what works and what we learned
 
-Tested up to 26 December 2026 by timaa66 with one TP-Link Archer T4U v3 (`2357:0115`, RTL8812BU, the 8822B chip), a Galaxy S25 Ultra (Android 17), Avatar Goggles X and an Avatar VTX on 5878 MHz, 720p100. Software and text were made with the help of Claude (AI). One adapter, one phone, one place: please try it on yours and say what differs.
+Tested up to 27 December 2026 by timaa66 with one TP-Link Archer T4U v3 (`2357:0115`, RTL8812BU, the 8822B chip), a Galaxy S25 Ultra (Android 17), Avatar Goggles X and an Avatar VTX on 5878 MHz, 720p100. Software and text were made with the help of Claude (AI). One adapter, one phone, one place: please try it on yours and say what differs.
 
 **Experimental. For tests on the ground with the props off, not for flying.** It transmits near 5870 MHz, 40 MHz wide. Check that you may, use only your own VTX, with its antenna and a fan.
 
@@ -13,9 +13,10 @@ Tested up to 26 December 2026 by timaa66 with one TP-Link Archer T4U v3 (`2357:0
 | Radio to picture | 10 to 12 ms near the VTX, 15 to 47 ms on average with a weak signal, plus about 5 ms to the screen |
 | Camera to screen | 53 and 54 ms, measured in the app (an earlier build) |
 | Long run | 20 minutes on a desk: no loss of link, no frozen picture, 100 pictures a second, 0.3 % of the blocks lost (an earlier build) |
-| Range | 34 m (110 ft) clean and 49 m (161 ft) with break-ups, outside, VTX in its low-power standby. It depended much on how the antennas were held |
+| Range | about the same as the Goggles X, at the same VTX output level (its low-power standby) and under the same conditions. It depended much on how the antennas were held |
+| Power | use a powered USB 3 hub. Plugged straight into a Galaxy S25 Ultra, the adapter kept dropping off USB within seconds, in fpvDROID too. On the powered hub it was stable |
 
-The last build sends from the better of the two antennas and has not been tried on the air yet.
+It receives with both antennas and always sends from the first. Receiver 0.6.0 also changed the sending antenna, which broke the link: see the open questions.
 
 ## How it differs from the RTL8812EU way
 
@@ -38,8 +39,8 @@ The last build sends from the better of the two antennas and has not been tried 
 ## Open questions, good places to start
 
 - Why does much gain block the sending (4)?
-- Does sending from the better antenna help? The log says `calls now from antenna 2: ...` with the telemetry of the VTX next to it (`agc`: lower is better).
-- At 49 m the signal was some 20 dB weaker than free space would give. Antennas, the body, standby power? A comparison with the goggles at the same place is missing.
+- Why does sending from the second antenna not work? Receiver 0.6.0 did so when that one received 3 dB better (`0x93c[31:20]` from 1 to 2, written during the capture, as rtw88 does for path B). In all three tries on a desk the VTX had answered, and stopped hearing us within two seconds of the change; it did not come back until a restart. A fourth try, in which the antenna was not changed, linked and stayed. The other settings for path B (`0x80c`, `0x940`) looked right. It is now off (`tx_antenna` in `t4u.cpp`): 2 minutes on the desk without a loss of link or a frozen picture.
+- With the VTX in standby, the signal at the edge of range was weaker than free space would give. The goggles had the same range there, so the cause is probably not in the adapter. With more VTX output nothing was measured yet.
 - The uplink is probably the next limit when the VTX leaves standby: it sends more, but hears no better.
 - Two blocks of samples (0.4 ms each) are missing every 102 ms, which costs about 0.3 % of the video. Clearing bit 3 and setting bit 4 of `0x550` did not change that.
 - Other channels: the adapter is tuned 8 MHz below the video. Other centres should work, none was tried.

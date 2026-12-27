@@ -73,7 +73,7 @@ int t4u_start(int fd, int channel, uint32_t goggles, uint32_t vtx, int listen, t
     else if (u != wsdr::Usb3Switch::NotNeeded) err = "the adapter is on USB 2. Unplug it, plug it in again and use a USB 3 cable or adapter";
   }
   if (!err.empty()) { p->state = "error"; p->error = err; std::lock_guard s(sm); g = std::move(r); return 0; }
-  TxLabOpts o; o.fd = fd; o.goggles = goggles; o.vtx = vtx; o.channel_mhz = channel; o.centre_mhz = channel - 8; o.power = kLow + power / 2; o.capped = true; o.way = 0; o.live = true; o.keep_weak = !listen; o.autorate = true; o.tx_antenna = true; o.pace = 2; o.send = !listen;
+  TxLabOpts o; o.fd = fd; o.goggles = goggles; o.vtx = vtx; o.channel_mhz = channel; o.centre_mhz = channel - 8; o.power = kLow + power / 2; o.capped = true; o.way = 0; o.live = true; o.keep_weak = !listen; o.autorate = true; o.tx_antenna = false; /* sending from the second antenna broke the link in every try, cause unknown: docs/RTL8812BU.md */ o.pace = 2; o.send = !listen;
   if (listen) { o.goggles = o.vtx = 0x19000001; o.power = 0; o.capped = false; o.pace = 0; }
   TxLab::Out u; u.json = [p](const std::string &s) { p->json(s); }; u.video = [p](const uint8_t *d, size_t n) { p->picture(d, n); };
   u.file = [](const std::string &, const uint8_t *, size_t) {};   // recordings of the air: not kept here
