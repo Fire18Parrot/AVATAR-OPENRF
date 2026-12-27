@@ -92,6 +92,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var record: Button; private lateinit var recordNote: TextView
     private lateinit var answer: TextView
     private lateinit var details: TextView
+    private lateinit var copyLog: Button; private lateinit var delayButton: Button; private lateinit var summary: TextView; private var delayText = ""; private var loggedAt = 0L
+    private lateinit var markButton: Button; private lateinit var weakButton: Button
     private val settings = ArrayList<SettingRow>()
     private lateinit var advice: TextView
     private var before = 0                                             // pictures shown before this start
@@ -136,28 +138,31 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     // ---- start and stop ----
-    private fun adapter(): UsbDevice? = usb.deviceList.values.firstOrNull { it.vendorId == 0x0bda && it.productId == 0xa81a }
+    private fun adapter(): UsbDevice? = usb.deviceList.values.firstOrNull { (it.vendorId == 0x0bda && it.productId == 0xa81a) || isBu(it) }
+    private fun isBu(d: UsbDevice) = d.vendorId == 0x2357 && d.productId == 0x0115        // TP-Link Archer T4U v3, RTL8812BU: experimental
 
     /** Only from a tap on a start button (or Android's answer to it). */
     private fun startRadio(t: Target) {
         if (!visible || run != Run.STOPPED) return
         if (channels.none { it.mhz == t.channel }) return refuse(t, "The receiver cannot use ${t.channel} MHz. Choose another channel.")
-        val d = adapter() ?: return refuse(t, "No RTL8812EU adapter found. Plug it in with a USB OTG cable.")
+        val d = adapter() ?: return refuse(t, "No adapter found. Plug it in with a USB OTG cable.")
+        if (isBu(d) && t.bind) return refuse(t, "Binding does not work with this adapter yet. Choose \"Use my goggles' ID\" instead.")
+        if (isBu(d) && t.channel != 5878) return refuse(t, "This adapter only works on 5878 MHz so far. It is under Channel, with \"Extra channels\" switched on.")
         if (!usb.hasPermission(d)) {
             asked = t; token = UUID.randomUUID().toString(); note = "Allow access to the adapter, then the link starts."
             usb.requestPermission(d, PendingIntent.getBroadcast(this, 0, Intent(PERMISSION).setPackage(packageName).putExtra("token", token),
                 PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0))
             return refresh()
         }
-        launch(t) { usb.openDevice(d)?.also { conn = it }?.fileDescriptor }
+        launch(t, isBu(d)) { usb.openDevice(d)?.also { conn = it }?.fileDescriptor }
     }
 
-    private fun launch(t: Target, open: () -> Int?) {
+    private fun launch(t: Target, bu: Boolean, open: () -> Int?) {
         begin(Run.RADIO); target = t; val n = session
         if (t.bind) showWaiting() else if (t.listen) showListening()
         worker.execute {
             if (n != session) return@execute                            // stopped again before it began
-            val fd = open(); val ok = fd != null && Native.startRadio(fd, t.channel, t.vtx, t.bind, Vtx.number(t.goggles), t.listen)
+            val fd = open(); val ok = fd != null && Native.startRadio(fd, t.channel, t.vtx, t.bind, Vtx.number(t.goggles), t.listen, bu)
             if (!ok) { conn?.close(); conn = null }
             val error = if (ok) "" else runCatching { JSONObject(Native.status()).optString("error") }.getOrDefault("").replaceFirstChar { it.uppercase() }
             ui.postDelayed({ if (n == session) { if (ok) { up = true; before = video.shown.get() } else fail(if (fd != null && error != "") error else if (fd == null) "Android could not open the adapter. Plug it in again." else "The receiver did not start. Try again."); refresh() } }, if (ok) 200 else 0)
@@ -165,7 +170,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         refresh()
     }
 
-    private fun begin(r: Run) { run = r; note = ""; asked = null; target = null; session++; up = false; readyAt = 0; step = "a"; answered = false; touched = false; cover.visibility = View.VISIBLE }
+    private fun begin(r: Run) { video.fresh(); delayText = ""; run = r; note = ""; asked = null; target = null; session++; up = false; readyAt = 0; step = "a"; answered = false; touched = false; cover.visibility = View.VISIBLE }
 
     /** The start did not happen. After the bind dialog the menu's line is easily missed, so say it in a dialog. */
     private fun refuse(t: Target, why: String) { note = why; if (t.bind || t.listen) ask(if (t.bind) "Binding did not start" else "Listening did not start", why).setPositiveButton("Close", null).open(); refresh() }
@@ -419,12 +424,34 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var osdOld = false; private var osdCount = 0; private var osdAt = 0L       // no OSD data for 3 s while on the radio: hide it, old values mislead
     private val osdPoll = object : Runnable { override fun run() { if (run != Run.STOPPED) osd.update(); osd.visibility = if (run != Run.STOPPED && showOsd.isChecked && !osdOld) View.VISIBLE else View.GONE; ui.postDelayed(this, 40) } }
 
+    /** Writes the captured weak blocks to Download, for work on the decoder. */
+    private fun saveWeak() = kotlin.concurrent.thread {
+        val say = runCatching {
+            val data = Native.weak() ?: return@runCatching "No weak signal was captured in this run."
+            val at = java.text.SimpleDateFormat("HHmmss", java.util.Locale.US).format(java.util.Date()); val name = "t4u-weak-$at.bin"
+            val u = contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, android.content.ContentValues().apply { put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name); put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/octet-stream") }) ?: error("no file")
+            contentResolver.openOutputStream(u)!!.use { it.write(data) }; "Saved in Download: $name, %.0f MB".format(data.size / 1e6)
+        }.getOrElse { "Could not save the sample: ${it.message}" }
+        runOnUiThread { android.widget.Toast.makeText(this, say, android.widget.Toast.LENGTH_LONG).show() }
+    }
+
+    /** Marks a spot in the log while walking: volume down, or the button in the menu. */
+    private var noise = 0.0; private var weakAt = 0L; private var marks = 0; private var markSession = -1
+    private fun mark(): Boolean {
+        val s = runCatching { JSONObject(Native.status()) }.getOrNull() ?: return false; if (run != Run.RADIO || s.optString("chip") != "RTL8812BU") return false
+        if (markSession != session) { markSession = session; marks = 0 }; marks++
+        Native.note("MARK %d: signal %s, error %.1f dB, gain %d, lost %.1f %% in the last second, %.0f pictures a second".format(marks, SignalWord.of(noise, loss, s.optBoolean("more")), noise, s.optInt("gain"), loss, shownFps))
+        android.widget.Toast.makeText(this, "Mark $marks", android.widget.Toast.LENGTH_SHORT).show(); return true
+    }
+    override fun onKeyDown(code: Int, event: android.view.KeyEvent): Boolean = if (code == android.view.KeyEvent.KEYCODE_VOLUME_DOWN && (event.repeatCount > 0 && run == Run.RADIO || mark())) true else super.onKeyDown(code, event)
+
     private fun refresh() {
         val s = runCatching { JSONObject(Native.status()) }.getOrNull() ?: return; val st = s.optString("state"); val tel = s.optJSONObject("tel")?.takeIf { it.length() > 0 }
         val now = System.currentTimeMillis(); val n = video.shown.get()
         if (now - lastAt > 950) { shownFps = if (lastAt == 0L) 0f else (n - lastShown) * 1000f / (now - lastAt); lastAt = now; lastShown = n
             val got = s.optLong("got"); val lost = s.optLong("lost"); val g = got - lastGot; val l = lost - lastLost        // of the last second
-            loss = if (g >= 0 && l >= 0 && g + l > 0) 100.0 * l / (g + l) else 0.0; lastGot = got; lastLost = lost }
+            loss = if (g >= 0 && l >= 0 && g + l > 0) 100.0 * l / (g + l) else 0.0; lastGot = got; lastLost = lost
+            if (s.optString("chip") == "RTL8812BU") { val e = s.optDouble("evm", 0.0); if (s.optBoolean("link") && e < 0 && n > 0) { noise = if (noise == 0.0) e else noise * .5 + e * .5; if (SignalWord.weak(noise, loss, s.optBoolean("more"))) weakAt = now } else { noise = 0.0 } } }
         if (up && run != Run.STOPPED && st == "error") return fail(s.optString("error").replaceFirstChar { it.uppercase() })
         if (up && target?.bind == true) { val at = session; watchBind(s, st); if (at != session || target?.bind != true) return } else if (target?.bind == true) watchBind(JSONObject(), "")
         if (up && target?.listen == true) { watchListen(s, st); if (target?.listen != true) return }
@@ -436,6 +463,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         numbers.text = buildString {
             if (run == Run.REPLAY) append("REPLAY   ")
             append("%.0f fps   %.1f Mbit/s   lost %.1f %%".format(shownFps, mbit, loss))
+            if (noise < 0) append("   signal " + SignalWord.of(noise, loss, s.optBoolean("more")))
             if (tel != null) append("   VTX %.1f V   %.0f °C".format(tel.optDouble("volt"), tel.optDouble("temp")))
             if (tel != null && age > 5000) append(" (${age / 1000} s ago)")
         }
@@ -448,6 +476,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             run != Run.STOPPED && problem.isNotEmpty() && problem != "no_signal" -> PROBLEMS[problem] ?: "The VTX is received, but its signal cannot be decoded."
             run == Run.RADIO && link && mbit < 0.05 && s.optLong("captures") > 0 && s.optInt("sent") > 1200 && s.optLong("pictures") == 0L -> "Linked, but the VTX sends no picture. Switch the VTX off and on."
             run == Run.RADIO && target?.bind != true && !link && s.optInt("sent") > 600 -> "No signal from $name on ${target?.channel} MHz, trying again."
+            run == Run.RADIO && s.optString("chip") == "RTL8812BU" && now - weakAt < 3000 -> "WEAK SIGNAL: turn back"
             run == Run.RADIO && s.optLong("dropped") > 200 && s.optInt("cost_us") > 0 && s.optInt("cost_us") * 190.0 / 1e6 > s.optInt("threads") -> "This phone is too slow for the full link."
             else -> ""
         }
@@ -473,7 +502,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         start.text = if (run == Run.STOPPED) "Start" else "Stop"
         replay.visibility = if (run == Run.STOPPED && recording().exists()) View.VISIBLE else View.GONE
         val can = run == Run.RADIO && link && s.optString("cmd_state") != "sending"
-        settings.forEach { it.enable(can) }
+        val t4u = s.optString("chip") == "RTL8812BU"; settings.forEach { it.enable(can && !t4u) }; copyLog.visibility = if (t4u) View.VISIBLE else View.GONE
+        if (t4u && run == Run.RADIO && link && now - loggedAt > 10000) { loggedAt = now; val (mean, most) = video.delay(); Native.note("screen: %.0f shown a second, picture to screen %.1f ms (most %.0f), decoder %s, restarts %d, display %.0f Hz".format(shownFps, mean, most, video.decoder, video.restarts.get(), windowManager.defaultDisplay.refreshRate) + phone()) }
+        delayButton.visibility = if (t4u && run == Run.RADIO && link) View.VISIBLE else View.GONE; markButton.visibility = delayButton.visibility; weakButton.visibility = copyLog.visibility; summary.visibility = copyLog.visibility
+        if (t4u) summary.text = "This run: %d:%02d linked, link lost %d times (longest %.1f s), picture froze %d times (longest %d ms), adapter restarted %d times, VTX called again %d times".format(s.optInt("run_s") / 60, s.optInt("run_s") % 60, s.optInt("losses"), s.optInt("longest_ms") / 1000.0, video.freezes, video.longestFreeze, s.optInt("restarts"), s.optInt("relinks")) + (if (delayText.isEmpty()) "" else "\n$delayText")
+        if (t4u && run == Run.RADIO && s.optInt("power_max") > 0) powerName.text = "Adapter power  +%.0f dB, limit +%.0f dB".format(s.optInt("power") / 4.0, s.optInt("power_max") / 4.0) + if ((power.progress * 8).coerceAtMost(s.optInt("power_max")) != s.optInt("power")) "\nStop and Start to use +${power.progress * 2} dB" else ""
         record.visibility = if (run == Run.STOPPED) View.GONE else View.VISIBLE
         record.text = if (recorder.on) "Stop recording  %d:%02d".format(recorder.seconds / 60, recorder.seconds % 60) else "Record"
         recordNote.text = when { recorder.error.isNotEmpty() -> recorder.error; recorder.files > 0 -> "Saved in the gallery, Movies/AvatarDROID."; else -> "" }
@@ -482,7 +515,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             "sending" -> "Sending ${label(s.optString("cmd"))}"
             "done" -> "The VTX took ${label(s.optString("cmd"))}"
             "failed" -> "No answer from the VTX to ${label(s.optString("cmd"))}. Try again."
-            else -> if (can) "The VTX keeps these after it is switched off." else "Available while linked."
+            else -> if (t4u) "VTX settings do not work with this adapter yet." else if (can) "The VTX keeps these after it is switched off." else "Available while linked."
         }
         details.text = buildString {
             append("blocks/s ${s.optInt("blocks")} of ${s.optInt("captures")} captures, dropped ${s.optLong("dropped")}\n")
@@ -571,8 +604,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 override fun onStopTrackingTouch(b: SeekBar) {}
             }) }; add(power, 0)
         add(text(12f, SOFT).apply { text = "More power helps the VTX hear the app from further away. It does not improve the picture. Use only what your local rules allow." }, 0)
-        more = Switch(this).apply { text = "More video data (3-4 Mbit/s, may drop out)"; setTextColor(Color.WHITE); isChecked = store().getBoolean("more", false); setOnCheckedChangeListener { _, on -> store().edit().putBoolean("more", on).apply(); Native.quality(on) } }; add(more, 10)
-        add(text(12f, SOFT).apply { text = "Experimental: a sharper picture with fewer frames a second. If the picture does not come back after a break, switch the VTX off and on." }, 0)
+        more = Switch(this).apply { text = "More video data"; setTextColor(Color.WHITE); isChecked = store().getBoolean("more", false); setOnCheckedChangeListener { _, on -> store().edit().putBoolean("more", on).apply(); Native.quality(on) } }; add(more, 10)
+        add(text(12f, SOFT).apply { text = "Automatic with the Archer T4U: the sharper picture while the signal is strong, less data as soon as it fades. Off: always less data. If the picture does not come back after a break, switch the VTX off and on." }, 0)
         setPower(power.progress); Native.quality(more.isChecked)
         showOsd = Switch(this).apply { text = "Flight controller OSD"; setTextColor(Color.WHITE); isChecked = store().getBoolean("osd", true); setOnCheckedChangeListener { _, on -> store().edit().putBoolean("osd", on).apply() } }; add(showOsd, 14)
         fun part(t: String, note: String, vararg rows: SettingRow) {
@@ -604,6 +637,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             SettingRow("Stabilisation", "21", names("off", "on")), SettingRow("Recorded saturation", "25", numbers(1..10), 4), SettingRow("Recorded sharpness", "26", numbers(1..10), 4))
         answer = text(13f, SOFT); add(answer, 8)
         add(text(16f).apply { text = "Details"; typeface = Typeface.DEFAULT_BOLD }, 18)
+        summary = text(13f); add(summary, 4)
+        delayButton = button("Measure delay", SLATE) { measureDelay() }; add(delayButton, 8)
+        markButton = button("Mark this spot (or volume down)", SLATE) { mark() }; add(markButton, 8)
+        copyLog = button("Copy log", SLATE) { getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("log", "AvatarDROID ${packageManager.getPackageInfo(packageName, 0).versionName}, RTL8812BU, ${Build.MODEL}, Android ${Build.VERSION.RELEASE}\n" + summary.text + "\n" + Native.log().takeLast(250000))); note = "Log copied."; refresh() }; add(copyLog, 8)
+        weakButton = button("Save weak signal sample", SLATE) { saveWeak() }; add(weakButton, 8)
         details = text(12f, SOFT); add(details, 4)
         return ScrollView(this).apply { setBackgroundColor(0xE610202B.toInt()); isClickable = true; defaultFocusHighlightEnabled = false; addView(box) }
     }
@@ -629,6 +667,31 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         fun describe(c: String) = values.firstOrNull { sent(it.first) == c }?.let { "${title.replaceFirstChar(Char::lowercase)} ${it.second}" }
         private fun say() { name.text = "$title  ${values[bar.progress].second}" }
         fun enable(on: Boolean) { send.isEnabled = on; send.alpha = if (on) 1f else .4f }
+    }
+
+    /** Heat and battery, for the log: a hot phone slows down. */
+    private fun phone(): String {
+        val b = registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        return ", phone %.1f °C, heat level %d, battery %d %%".format((b?.getIntExtra("temperature", 0) ?: 0) / 10.0, getSystemService(android.os.PowerManager::class.java).currentThermalStatus, b?.getIntExtra("level", 0) ?: 0)
+    }
+
+    // ---- the delay from the camera to this screen: DelayTest ----
+    private var measuring = false
+    private fun measureDelay() {
+        if (measuring) return; measuring = true; val at = session; val samples = java.util.Collections.synchronizedList(ArrayList<DelayTest.Sample>()); val edges = ArrayList<DelayTest.Edge>()
+        val flash = text(20f).apply { setBackgroundColor(Color.BLACK); gravity = Gravity.CENTER; setPadding(dp(40), dp(20), dp(40), dp(20)) }; root.addView(flash, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        val t = android.os.HandlerThread("delay").apply { start() }; val h = android.os.Handler(t.looper); val bmp = android.graphics.Bitmap.createBitmap(64, 36, android.graphics.Bitmap.Config.ARGB_8888); val px = IntArray(64 * 36); var on = true; var bad = 0
+        fun end(say: String) { on = false; measuring = false; t.quitSafely(); root.removeView(flash); delayText = say; Native.note(say); refresh() }
+        flash.setOnClickListener { if (on) end("delay test stopped") }
+        // one look after the other, beside the picture's way to the screen and never in it
+        fun look() { if (!on) return; val now = System.nanoTime() / 1e6
+            try { android.view.PixelCopy.request(picture, bmp, { r -> if (r == android.view.PixelCopy.SUCCESS) { bmp.getPixels(px, 0, 64, 0, 0, 64, 36); samples.add(DelayTest.Sample(now, DelayTest.fields(px, 64, 36))) } else bad++; h.postDelayed({ look() }, 1) }, h) } catch (e: IllegalArgumentException) { bad++; h.postDelayed({ look() }, 50) } }
+        fun change(left: Int) { if (!on) return; if (session != at) return end("delay test stopped")
+            if (left == 0) { val r = DelayTest.evaluate(synchronized(samples) { samples.toList() }, edges); val m = r.ms.sorted()
+                return end(if (r.why.isNotEmpty()) "Delay not measured: ${r.why} (${samples.size} looks, $bad failed)" else "Camera to screen: %.0f ms typical (%.0f to %.0f, %d changes, %d looks, contrast %.0f, display %.0f Hz)".format(r.typical, m.first(), m.last(), m.size, samples.size, r.contrast, windowManager.defaultDisplay.refreshRate)) }
+            android.view.Choreographer.getInstance().postFrameCallback { f -> if (on) { val white = edges.size % 2 == 0; flash.setBackgroundColor(if (white) Color.WHITE else Color.BLACK); edges += DelayTest.Edge(f / 1e6, white); ui.postDelayed({ change(left - 1) }, 560L + (0..90).random()) } } }
+        fun count(k: Int) { if (!on) return; if (k > 0) { flash.text = "Hold the drone's camera about a hand's width from the middle of this screen, and keep it still. The screen flashes for 16 seconds.\n\nStarting in $k. Tap to stop."; ui.postDelayed({ count(k - 1) }, 1000) } else { flash.text = ""; h.post { look() }; ui.postDelayed({ change(26) }, 400) } }
+        count(6)
     }
 
     // ---- the picture's surface ----
