@@ -18,7 +18,7 @@ The receiver (Android app and Linux window) and the streamer are two programs wi
 |---|---|
 | Second adapter (Linux) | an RTL8822CU (0bda:c82c) as an extra receiver, see below. RTL8812CU (0bda:c812) or a second RTL8812EU should work too, but are untested |
 | Adapter | RTL8812EU (USB ID 0bda:a81a) for sending and receiving |
-| RTL8812BU | experimental, Android only: TP-Link Archer T4U v3 (2357:0115) on USB 3, 5878 MHz, 720p. Contributed and tested by timaa66 with one adapter; in our app since receiver 0.6.0, not tested by us, see [docs/RTL8812BU.md](docs/RTL8812BU.md). For Windows there is their [browser viewer](https://github.com/Fire18Parrot/AVATAR-OPENRF/issues/2) |
+| RTL8812BU | experimental, Android only: TP-Link Archer T4U v3 (2357:0115) on USB 3, 5878 MHz, 720p. Contributed and tested by timaa66 with one adapter; in our app since receiver 0.6.0 (use 0.6.1 or later: 0.6.0 can lose the link), on a powered USB hub, not tested by us, see [docs/RTL8812BU.md](docs/RTL8812BU.md). For Windows there is their [browser viewer](https://github.com/Fire18Parrot/AVATAR-OPENRF/issues/2) |
 | VTX tested | Avatar V2 1S, Avatar V2 HD kit (single antenna) |
 | Phone tested | Poco F4 GT (arm64, Android 10 or later needed) |
 | Video | 720p60, 720p100, 1080p60, 1080p100; about 1.3 Mbit/s; with "More video data" (experimental) 2-4 Mbit/s, or about 8 Mbit/s with two adapters on Linux |
