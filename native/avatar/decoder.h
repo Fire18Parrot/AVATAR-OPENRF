@@ -87,6 +87,7 @@ public:
   int need = 8;          // symbols of 12 needed to try a block
   int mix20 = 0;         // e.g. 9 when tuned to 5830 for 5839 (the capture folds, 18.9 MHz of video fits in 20)
   int layout = -1, two = 0, one = 0;  // 0 one antenna, 1 two antennas, -1 find out; shots seen in each
+  bool together = true;  // a block that fails is read again with one channel for all its symbols (deep())
   int lock_shift = 999;  // known integer carrier shift (+-1 is searched); 999: search all
 
   ShotResult shot(const uint64_t *w, int n) {
@@ -106,7 +107,7 @@ public:
       for (int j = i; j < slots; j += L) { c += cs[j + CP] - cs[j]; e += es[j + CP] - es[j]; }
       const double s = std::abs(c) / std::max(e, 1e-30); if (s > best) { best = s; t0 = i; bc = c; }
     }
-    R.cp = float(best); if (best < .35) return R;
+    R.cp = float(best); if (best < (lock_shift != 999 ? .12 : .35)) return R;   // a known link is looked for in weak signals too
     const double cfo = -std::arg(bc) * FS / (2 * M_PI * N), st = -2 * M_PI * cfo / FS;
     for (auto &v : x) { std::complex<double> ph = 1, d = std::polar(1.0, st); for (int i = 0; i < m; i++) { v[i] *= cf(ph); ph *= d; if ((i & 1023) == 0) ph /= std::abs(ph); } }
     Y.clear(); std::vector<int> sym;
@@ -158,8 +159,9 @@ public:
     for (int g = 0; g < 4; g++) {
       int cnt = 0; for (int j = 0; j < ns; j++) { const int r = h->r + sym[j] - sym[0]; cnt += r >= 2 && r < ROWS && (r - 2) / 12 == g; }
       if (cnt < need) continue;
-      BlockResult best; best.block = g; best.nsym = cnt; best.bits = bits_hint; bool any = false;
+      BlockResult best; best.block = g; best.nsym = cnt; best.bits = bits_hint; bool any = false; sides(h->b, sym, h->r, g);
       for (int t = 0; t < 3 && !best.ok; t++) {
+        if (t == 1 && together && (l_ == 0 || side >= 0)) { BlockResult B; B.block = g; B.nsym = cnt; deep(h->b, h->r, g, sym, bits_hint, B); if (B.ok || B.words > best.words) best = std::move(B); if (best.ok) break; }   // too weak symbol by symbol: the block as a whole
         const int m = t == 0 ? bits_hint : t == 1 ? (bits_hint == 6 ? 4 : 6) : (bits_hint == 2 ? 4 : 2); if (any && best.words) break;   // some codewords were right: the modulation is, the block is just damaged
         BlockResult B; B.block = g; B.nsym = cnt; B.bits = m; llr.assign(size_t(12) * ND * m, 0.f); float ev = 0, kb = 0;
         for (int j = 0; j < ns; j++) {
@@ -232,13 +234,21 @@ template <int M> static float slice1(float v) { constexpr float A = M == 6 ? 6.4
     smooth(t, rp, H); for (int i = 0; i < NC; i++) t[i] = (y[i] - H[i] * ref[i]) * std::conj(ref[i]);
     smooth(t, rp, d); for (int i = 0; i < NC; i++) H[i] += d[i];
   }
+  // In the two-antenna layout the pilots change sides from symbol to symbol. Which way round is decided once for the block, from all its symbols: symbol by symbol that fails below about 10 dB, whatever the modulation.
+  int swapped = 0; // the modulation found instead of the one tried, in this block
+  int side = -1; // comb of the even rows, -1 unknown
+  void sides(int b, const std::vector<int> &sym, int r0, int g) {
+    double d = 0, t = 0; side = -1; if (!l_) return;
+    for (size_t j = 0; j < sym.size(); j++) { const int r = r0 + sym[j] - sym[0]; if (r < 2 || r >= ROWS || (r - 2) / 12 != g) continue; for (int q = 0; q < 2; q++) { std::vector<float> h[2]; for (int k = 0; k < NP; k++) { const int c = K[pos[l_][r][k]]; if (std::abs(c) > 12) h[k & 1].push_back(std::norm(Y[j][q][bin(c + b)])); } double m[2]; for (int c = 0; c < 2; c++) { std::nth_element(h[c].begin(), h[c].begin() + h[c].size() / 2, h[c].end()); m[c] = h[c][h[c].size() / 2]; } d += (r & 1 ? -1 : 1) * (m[1] - m[0]); t += m[0] + m[1]; } }
+    if (t > 0 && std::abs(d) > .04 * t) side = d > 0;
+  }
   // Pilot-aided start, then decision-directed channel + common inter-carrier leakage. Leaves s[]; returns the error power.
   template <int M> float equalise(int j, int r, int b, float &ku) {
     int vote[2] = {0, 0};   // neighbouring pilots: does one comb clearly dominate? (votes: the DC spike of the receiver must not decide)
     for (int k = 0; k + 1 < NP; k += 2) { double p[2] = {0, 0}; for (int q = 0; q < 2; q++) for (int h = 0; h < 2; h++) p[h] += std::norm(Y[j][q][bin(K[pos[l_][r][k + h]] + b)]);
       if (p[0] > 5 * p[1]) vote[0]++; if (p[1] > 5 * p[0]) vote[1]++; }
     par = std::max(vote[0], vote[1]) > NP / 2 * .6 ? int(vote[1] > vote[0]) : -1;
-    if (!l_) par = -1;
+    if (!l_) par = -1; else if (side >= 0 && std::max(vote[0], vote[1]) < NP / 2 * .9) par = r & 1 ? 1 - side : side;   // not clear in this symbol: as the whole block says
     cf z[2][NC], H[NC]; cf num[NC]; float den[NC]; std::fill(num, num + NC, cf(0)); std::fill(den, den + NC, 0.f);
     for (int q = 0; q < 2; q++) {
       for (int i = 0; i < NC; i++) z[q][i] = Y[j][q][bin(K[i] + b)];
@@ -279,6 +289,71 @@ template <int M> static float slice1(float v) { constexpr float A = M == 6 ? 6.4
     constexpr int W = 12; double a = 0; for (int d = -W; d <= W; d++) a += er[std::clamp(d, 0, ND - 1)];
     for (int d = 0; d < ND; d++) { nl[d] = std::max({float(a / (2 * W + 1)), 1 / den[dat[l_][r][d]], 2e-4f}); a += er[std::min(d + W + 1, ND - 1)] - er[std::max(d - W, 0)]; }
     return float(e);
+  }
+  // For weak signals: all symbols of a block at once. The channel hardly changes in 1.2 ms, so one estimate serves them all (each symbol keeps its own phase and delay), refined with soft decisions: about 2 dB better than symbol by symbol, and cheaper.
+  std::vector<cf> dz, dr; std::vector<float> dp;
+  static float fexp(float x) { x = std::max(x, -80.f) * 1.44269504f; const float f = std::floor(x), t = x - f; union { int32_t i; float v; } u; u.i = (int32_t(f) + 127) << 23; return u.v * (1 + t * (.6951f + t * (.2262f + t * .0790f))); } // within 0.02 %
+  template <int M> static inline void soft(cf v, float nv, cf &x, float &p) { // expected point and power, given the point and its noise
+    constexpr int Q = 1 << M / 2; constexpr float A = M == 6 ? 6.4807407f : M == 4 ? 3.1622777f : 1.4142136f; float o[2], pw = 0;
+    for (int c = 0; c < 2; c++) { const float u = c ? v.imag() : v.real(); float e[Q], mn = 1e30f, w = 0, m = 0, q = 0; for (int l = 0; l < Q; l++) { const float t = u - (2 * l - (Q - 1)) / A; e[l] = t * t / nv; mn = std::min(mn, e[l]); }
+      for (int l = 0; l < Q; l++) { const float a = (2 * l - (Q - 1)) / A, k = fexp(mn - e[l]); w += k; m += k * a; q += k * a * a; } o[c] = m / w; pw += q / w; }
+    x = cf(o[0], o[1]); p = pw;
+  }
+  void deep(int b, int r0, int g, const std::vector<int> &sym, int m, BlockResult &B) {
+    std::vector<int> js, rs; for (size_t j = 0; j < sym.size(); j++) { const int r = r0 + sym[j] - sym[0]; if (r >= 2 && r < ROWS && (r - 2) / 12 == g) { js.push_back(int(j)); rs.push_back(r); } }
+    swapped = 0; again: B.bits = m; llr.assign(size_t(12) * ND * m, 0.f); float ev = 0; m == 6 ? deepeq<6>(b, js, rs, ev) : m == 4 ? deepeq<4>(b, js, rs, ev) : deepeq<2>(b, js, rs, ev); if (swapped && swapped != m) { m = swapped; goto again; } B.evm = 10 * std::log10(std::max(ev, 1e-9f)); par = -1; if (B.evm > (m == 6 ? -8.f : m == 4 ? -4.2f : .3f)) return; /* no code reads that: spare the work */ ldpc(B); if (B.words == 8 * m) record(B);
+  }
+  template <int M> void deepeq(int b, const std::vector<int> &js, const std::vector<int> &rs, float &ev) {
+    const int n = int(js.size()), nq = 2; const int st = l_ ? 2 : 1; std::vector<int> of(n, 0), pt(n, 0); for (int j = 0; j < n; j++) if (l_) { of[j] = rs[j] & 1 ? 1 - side : side; pt[j] = K[pos[l_][rs[j]][of[j]]] & 1; } /* of: first pilot sent; pt: the transmitting antenna */ dz.resize(size_t(2) * n * NC); dr.resize(size_t(n) * NC); dp.resize(size_t(n) * NC); auto Z = [&](int q, int j) { return &dz[size_t(q * n + j) * NC]; };
+    // the delay, one for all symbols for now, from the pilots of all of them
+    std::vector<double> sl(n); { std::vector<std::complex<double>> ac(n); std::complex<double> all = 0;
+      for (int j = 0; j < n; j++) { for (int q = 0; q < nq; q++) { cf p1 = 0, p2 = 0; std::complex<double> t = 0; for (int k = of[j], c = 0; k < NP; k += st, c++) { const cf v = Y[js[j]][q][bin(K[pos[l_][rs[j]][k]] + b)] * sg[l_][rs[j]][k]; const cf old = l_ ? p1 : p2; if (c >= 3 - st) t += std::complex<double>(v * std::conj(old)); p2 = p1; p1 = v; } ac[j] += t; } all += ac[j]; }
+      for (int j = 0; j < n; j++) sl[j] = std::arg(all) / 18; }
+    for (int j = 0; j < n; j++) for (int q = 0; q < nq; q++) { cf *z = Z(q, j); const auto &y = Y[js[j]][q]; std::complex<double> ph = std::polar(1.0, -sl[j] * K[0]); const std::complex<double> d1 = std::polar(1.0, -sl[j]); for (int i = 0; i < NC; i++) { z[i] = y[bin(K[i] + b)] * cf(ph); ph *= d1; if (i + 1 < NC && K[i + 1] != K[i] + 1) ph *= d1; } }
+    // start: the pilots alone
+    std::fill(dr.begin(), dr.end(), cf(0)); std::fill(dp.begin(), dp.end(), 0.f); for (int j = 0; j < n; j++) for (int k = of[j]; k < NP; k += st) { dr[size_t(j) * NC + pos[l_][rs[j]][k]] = sg[l_][rs[j]][k]; dp[size_t(j) * NC + pos[l_][rs[j]][k]] = 1; }
+    std::vector<cf> ph(size_t(2) * n, cf(1)); static thread_local cf Hp[2][2][NC], nu[NC]; const int npt = *std::max_element(pt.begin(), pt.end()) != *std::min_element(pt.begin(), pt.end()) ? 2 : 1; if (npt == 1) std::fill(pt.begin(), pt.end(), 0); static thread_local float de[NC], nv[2][NC], dn[NC];
+    long cntk = 0; std::vector<cf> sy(size_t(n) * ND); std::vector<float> sn(size_t(n) * ND);
+    // the phase of each symbol against the first ones, by its pilots: one after the other, each against the sum so far
+    for (int q = 0; q < nq; q++) { std::vector<cf> sums[2]; sums[0].assign(NC / 9 + 2, cf(0)); sums[1] = sums[0]; bool had[2] = {false, false}; for (int j = 0; j < n; j++) { auto &sum = sums[pt[j]]; std::vector<cf> v(sum.size(), cf(0)); for (int k = of[j]; k < NP; k += st) { const int i = pos[l_][rs[j]][k]; v[size_t(i / (9 * st))] += Z(q, j)[i] * sg[l_][rs[j]][k]; } cf c = 0; if (had[pt[j]]) for (size_t t = 0; t < v.size(); t++) c += v[t] * std::conj(sum[t]); const cf u = std::abs(c) > 0 ? c / std::abs(c) : cf(1); ph[size_t(q * n + j)] = u; for (size_t t = 0; t < v.size(); t++) sum[t] += v[t] * std::conj(u); had[pt[j]] = true; } }
+    std::vector<std::complex<double>> dl(n); float wq[2] = {1, 1};
+    for (int it = 0; it < 3; it++) {
+      std::fill(dl.begin(), dl.end(), std::complex<double>(0));
+      const int W = it == 0 ? 9 : it == 1 ? 6 : 4;
+      for (int pass = 0; pass < 2; pass++) {
+        for (int q = 0; q < nq; q++) {
+          for (int P = 0; P < npt; P++) { std::fill(nu, nu + NC, cf(0)); std::fill(de, de + NC, 0.f);
+          for (int j = 0; j < n; j++) if (pt[j] == P) { const cf u = std::conj(ph[size_t(q * n + j)]); const cf *z = Z(q, j), *x = &dr[size_t(j) * NC]; const float *p = &dp[size_t(j) * NC]; for (int i = 0; i < NC; i++) { nu[i] += z[i] * std::conj(x[i]) * u; de[i] += p[i]; } }
+          auto at = [](int i) { return std::clamp(i, 0, NC - 1); }; double d = 0; std::complex<double> A = 0; for (int i = -W; i <= W; i++) { A += std::complex<double>(nu[at(i)]); d += de[at(i)]; } for (int i = 0; i < NC; i++) { Hp[P][q][i] = cf(A / std::max(d, 1e-6)); A += std::complex<double>(nu[at(i + W + 1)] - nu[at(i - W)]); d += de[at(i + W + 1)] - de[at(i - W)]; } }
+          if (pass) continue;
+          for (int j = 0; j < n; j++) { // each symbol against the common channel: its phase, and its delay from the lower to the upper half of the band
+            std::complex<double> c[8], t = 0; const cf *z = Z(q, j), *x = &dr[size_t(j) * NC]; for (int g = 0; g < 8; g++) { cf a = 0; for (int i = g * 216; i < g * 216 + 216; i++) a += z[i] * std::conj(Hp[pt[j]][q][i] * x[i]); c[g] = a; t += c[g]; }
+            for (int g = 0; g < 4; g++) dl[j] += double(wq[q] * wq[q]) * c[g + 4] * std::conj(c[g]); if (std::abs(t) > 0) ph[size_t(q * n + j)] = cf(t / std::abs(t)); }
+        }
+        if (pass) break;
+        double S = 0, Sx = 0, Sy = 0, Sxx = 0, Sxy = 0; for (int j = 0; j < n; j++) { const double y = std::arg(dl[j]), v = rs[j] - rs[0], w = std::abs(dl[j]); S += w; Sx += w * v; Sy += w * y; Sxx += w * v * v; Sxy += w * v * y; }
+        const double D = S * Sxx - Sx * Sx, k1 = D > 1e-9 && n > 5 ? (S * Sxy - Sx * Sy) / D : 0, mid = S > 0 ? Sx / S : 0; // a straight line over the block; its mean stays in the channel
+        for (int j = 0; j < n; j++) { const double a = k1 * (rs[j] - rs[0] - mid) / 864; for (int q = 0; q < nq; q++) { cf *z = Z(q, j); std::complex<double> f = std::polar(1.0, -a * K[0]); const std::complex<double> d1 = std::polar(1.0, -a); for (int i = 0; i < NC; i++) { z[i] *= cf(f); f *= d1; } } }
+      }
+      for (int q = 0; q < nq; q++) {
+        // noise by carrier: what is left, over all symbols and 65 carriers
+        std::fill(dn, dn + NC, 0.f); std::vector<float> cn(NC, 0.f);
+        for (int j = 0; j < n; j++) { const cf u = ph[size_t(q * n + j)], *z = Z(q, j), *x = &dr[size_t(j) * NC]; const float *p = &dp[size_t(j) * NC]; for (int i = 0; i < NC; i++) if (p[i] > 0) { const cf h_ = Hp[pt[j]][q][i] * u; dn[i] += std::norm(z[i]) - 2 * (std::conj(z[i]) * h_ * x[i]).real() + std::norm(h_) * p[i]; cn[i] += 1; } }
+        { const int V = 32; double a = 0, c = 0; auto at = [](int i) { return std::clamp(i, 0, NC - 1); }; for (int i = -V; i <= V; i++) { a += dn[at(i)]; c += cn[at(i)]; } for (int i = 0; i < NC; i++) { nv[q][i] = float(std::max(a / std::max(c, 1.), 1e-7)); a += dn[at(i + V + 1)] - dn[at(i - V)]; c += cn[at(i + V + 1)] - cn[at(i - V)]; } }
+        { double a = 0; for (int i = 0; i < NC; i++) a += nv[q][i]; wq[q] = float(NC / std::max(a, 1e-3)); }
+      }
+      double e = 0;
+      for (int j = 0; j < n; j++) for (int d = 0; d < ND; d++) { const int i = dat[l_][rs[j]][d]; cf a = 0; float w = 0; for (int q = 0; q < nq; q++) { const cf h_ = Hp[pt[j]][q][i] * ph[size_t(q * n + j)]; a += std::conj(h_) * Z(q, j)[i] / nv[q][i]; w += std::norm(h_) / nv[q][i]; }
+        w = std::max(w, 1e-6f); const cf v = a / w * scr[l_][rs[j]][d]; const float o = std::max(1 / w, 2e-4f); sy[size_t(j) * ND + d] = v; sn[size_t(j) * ND + d] = o; e += std::min(o, 4.f);
+        if (it < 2) { cf x; float p; soft<M>(v, o, x, p); dr[size_t(j) * NC + i] = x * scr[l_][rs[j]][d]; dp[size_t(j) * NC + i] = p; } }
+      ev = float(e / (double(n) * ND)); if (it == 0 && 10 * std::log10(std::max(ev, 1e-9f)) > (M == 6 ? -5.5f : M == 4 ? -1.7f : 2.5f)) return; // hopeless by the pilots alone
+      if (it == 0 && !swapped) { // which modulation? The fourth power tells QPSK (1) from 16QAM (1.32), the noise allowed for
+        double a = 0, b4 = 0, w1 = 0, wq = 0; for (size_t i = 0; i < sy.size(); i++) { const double o = sn[i]; if (o > .5) continue; const double q = std::norm(sy[i]); a += q; b4 += q * q; w1 += 1 + o; wq += 4 * o + 2 * o * o; cntk++; }
+        if (cntk > 4000 && a > 0 || ev > .35f) { const double g2 = (w1 / a) * (w1 / a), k = b4 * g2, kq = cntk + wq, k16 = 1.32 * cntk + wq; const bool qpsk = ev > .16f ? ev > .35f || M == 2 : k < (kq + k16) / 2; /* much noise hides the shape: then as before, and with very much only QPSK can be read at all */ if (qpsk != (M == 2)) { swapped = qpsk ? 2 : 4; ev = 1; return; } }
+      }
+      if (it == 1 && 10 * std::log10(std::max(ev, 1e-9f)) < (M == 6 ? -14.f : M == 4 ? -8.5f : -3.5f)) break; // good enough: no third round
+    }
+    for (int j = 0; j < n; j++) { int row = (rs[j] - 2) % 12; std::copy(&sy[size_t(j) * ND], &sy[size_t(j) * ND] + ND, s); std::copy(&sn[size_t(j) * ND], &sn[size_t(j) * ND] + ND, nl); if (l_) { const int k = (rs[j] - 2) / 2, port = K[pos[l_][rs[j]][of[j]]] & 1, a = k % 3 == 1 ? 1 : -1; if (rs[j] & 1) { const float o = float(port ? -a : a); for (int d = 0; d < ND; d++) s[d] = std::conj(s[d]) * o; } row = (2 * k + (((5 >> (k % 3)) & 1) ^ port)) % 12; } if (sink) std::copy(s, s + ND, sink + size_t(row) * ND); demap<M>(&llr[size_t(row) * ND * M]); }
   }
   // Max-log Gray demap, I then Q, MSB first; positive = bit 0; the first bit's sense is opposite to the rest on air.
   template <int M> void demap(float *o) {

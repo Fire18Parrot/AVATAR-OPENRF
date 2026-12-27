@@ -61,6 +61,8 @@ Receive-only does not work: the VTX stops its video 2 to 3 seconds after the las
 
 The dB values come from noise added to recordings with 8 of 12 symbols per block. Complete blocks should do better. Do not switch often between values: the VTX changes its video rate each time, and patterns that did so made it drop out. A steady 2 is the safe start.
 
+`native/tools/weak_check.cpp` measures the limit with calculated blocks, both antennas equally strong, no radio needed: QPSK reads from 1 dB, 16QAM from 6 dB. What stopped both at about 8 dB before was not the code but the choice between the two pilot combs, made symbol by symbol. It is now made once for the whole block, and a block that fails is read again with one channel for all its symbols.
+
 ## 4. The video signal
 
 | | |
