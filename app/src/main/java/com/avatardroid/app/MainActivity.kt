@@ -138,6 +138,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     // ---- start and stop ----
+    // 0bda:a81a = RTL8812EU.
     private fun adapter(): UsbDevice? = usb.deviceList.values.firstOrNull { (it.vendorId == 0x0bda && it.productId == 0xa81a) || isBu(it) }
     private fun isBu(d: UsbDevice) = d.vendorId == 0x2357 && d.productId == 0x0115        // TP-Link Archer T4U v3, RTL8812BU: experimental
 
@@ -147,6 +148,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         if (channels.none { it.mhz == t.channel }) return refuse(t, "The receiver cannot use ${t.channel} MHz. Choose another channel.")
         val d = adapter() ?: return refuse(t, "No adapter found. Plug it in with a USB OTG cable.")
         if (isBu(d) && t.bind) return refuse(t, "Binding does not work with this adapter yet. Choose \"Use my goggles' ID\" instead.")
+        // [M] the only channel tried with this adapter, see docs/RTL8812BU.md.
         if (isBu(d) && t.channel != 5878) return refuse(t, "This adapter only works on 5878 MHz so far. It is under Channel, with \"Extra channels\" switched on.")
         if (!usb.hasPermission(d)) {
             asked = t; token = UUID.randomUUID().toString(); note = "Allow access to the adapter, then the link starts."
@@ -313,6 +315,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
         if (st == "stopped" && readyAt != 0L) return listenFailed("The receiver stopped.")
         val now = System.currentTimeMillis(); if (st == "listening" && readyAt == 0L) readyAt = now
+        // 60 s for switching goggles and VTX on [G].
         val left = if (readyAt == 0L) 60 else 60 - ((now - readyAt) / 1000).toInt()
         if (left <= 0) return listenFailed(if (g != null) "The goggles were heard, but they are not linked with a VTX. Switch the VTX on and wait for the picture in the goggles." else "No goggles heard on $ch MHz. Are they on, close to the adapter and on this channel?")
         waitText.text = if (readyAt == 0L) "Starting the adapter, about 40 seconds." else if (g != null) "Goggles heard. Now switch the VTX on." else "Listening for your goggles."
@@ -376,6 +379,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         if (up && st == "linking" && (readyAt == 0L || (at != "a" && !answered))) readyAt = now      // of the button, then of the pairing, which may go back to a
         step = at; if (at != "a") answered = true; if (at >= "c") touched = true; val button = !answered
         val left = if (readyAt == 0L) BIND else (if (button) BIND else PAIRING) - (now - readyAt)
+        // 10 s more than shown: the receiver's own end comes with a better reason.
         if (left < -10_000) return bindFailed(if (button) "No VTX answered." else UNFINISHED)   // the receiver normally ends it itself
         val t = when {
             readyAt == 0L -> "Starting the adapter, about 35 seconds. Do not press the button on the VTX yet."
@@ -419,6 +423,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     // ---- the numbers, twice a second ----
+    // Twice a second is enough to read; the OSD has its own, faster turn.
     private val poll = object : Runnable { override fun run() { refresh(); ui.postDelayed(this, 500) } }
 
     private var osdOld = false; private var osdCount = 0; private var osdAt = 0L       // no OSD data for 3 s while on the radio: hide it, old values mislead
@@ -443,11 +448,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         Native.note("MARK %d: signal %s, error %.1f dB, gain %d, lost %.1f %% in the last second, %.0f pictures a second".format(marks, SignalWord.of(noise, loss, s.optBoolean("more")), noise, s.optInt("gain"), loss, shownFps))
         android.widget.Toast.makeText(this, "Mark $marks", android.widget.Toast.LENGTH_SHORT).show(); return true
     }
+    // Held down, the key counts once.
     override fun onKeyDown(code: Int, event: android.view.KeyEvent): Boolean = if (code == android.view.KeyEvent.KEYCODE_VOLUME_DOWN && (event.repeatCount > 0 && run == Run.RADIO || mark())) true else super.onKeyDown(code, event)
 
     private fun refresh() {
         val s = runCatching { JSONObject(Native.status()) }.getOrNull() ?: return; val st = s.optString("state"); val tel = s.optJSONObject("tel")?.takeIf { it.length() > 0 }
         val now = System.currentTimeMillis(); val n = video.shown.get()
+        // 950 ms: a little under a second, since the turns come every 500 ms and never exactly.
         if (now - lastAt > 950) { shownFps = if (lastAt == 0L) 0f else (n - lastShown) * 1000f / (now - lastAt); lastAt = now; lastShown = n
             val got = s.optLong("got"); val lost = s.optLong("lost"); val g = got - lastGot; val l = lost - lastLost        // of the last second
             loss = if (g >= 0 && l >= 0 && g + l > 0) 100.0 * l / (g + l) else 0.0; lastGot = got; lastLost = lost
@@ -474,9 +481,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             run == Run.STOPPED -> ""
             hot -> "VTX HOT: %.0f °C. Check its fan or switch it off.".format(tel!!.optDouble("temp"))
             run != Run.STOPPED && problem.isNotEmpty() && problem != "no_signal" -> PROBLEMS[problem] ?: "The VTX is received, but its signal cannot be decoded."
+            // 1200 packets = about 9 s, 600 (below) = about 4 s: one packet in 7.163 ms. .05 Mbit/s: a picture has more [G].
             run == Run.RADIO && link && mbit < 0.05 && s.optLong("captures") > 0 && s.optInt("sent") > 1200 && s.optLong("pictures") == 0L -> "Linked, but the VTX sends no picture. Switch the VTX off and on."
             run == Run.RADIO && target?.bind != true && !link && s.optInt("sent") > 600 -> "No signal from $name on ${target?.channel} MHz, trying again."
             run == Run.RADIO && s.optString("chip") == "RTL8812BU" && now - weakAt < 3000 -> "WEAK SIGNAL: turn back"
+            // 190 captures a second [M]: more work than all threads together have time for.
             run == Run.RADIO && s.optLong("dropped") > 200 && s.optInt("cost_us") > 0 && s.optInt("cost_us") * 190.0 / 1e6 > s.optInt("threads") -> "This phone is too slow for the full link."
             else -> ""
         }
@@ -568,6 +577,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     /** Steps of 2 dB above the adapter's lowest power; the engine stops at the adapter's calibrated level. */
+    // 8 steps of .25 dB = 2 dB.
     private fun setPower(p: Int) { store().edit().putInt("power", p).apply(); Native.power(p * 8); powerName.text = if (p == 0) "Adapter power  lowest" else "Adapter power  +${p * 2} dB" }
 
     private fun button(t: String, colour: Int, click: () -> kotlin.Unit) = Button(this).apply {
@@ -687,9 +697,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         fun look() { if (!on) return; val now = System.nanoTime() / 1e6
             try { android.view.PixelCopy.request(picture, bmp, { r -> if (r == android.view.PixelCopy.SUCCESS) { bmp.getPixels(px, 0, 64, 0, 0, 64, 36); samples.add(DelayTest.Sample(now, DelayTest.fields(px, 64, 36))) } else bad++; h.postDelayed({ look() }, 1) }, h) } catch (e: IllegalArgumentException) { bad++; h.postDelayed({ look() }, 50) } }
         fun change(left: Int) { if (!on) return; if (session != at) return end("delay test stopped")
-            if (left == 0) { val r = DelayTest.evaluate(synchronized(samples) { samples.toList() }, edges); val m = r.ms.sorted()
+            if (left == 0) { val r = DelayTest.evaluate(synchronized(samples) { samples.toList() }, edges);
+            // Smallest and largest are shown as well: a single typical value would hide how much it varies.
+            val m = r.ms.sorted()
                 return end(if (r.why.isNotEmpty()) "Delay not measured: ${r.why} (${samples.size} looks, $bad failed)" else "Camera to screen: %.0f ms typical (%.0f to %.0f, %d changes, %d looks, contrast %.0f, display %.0f Hz)".format(r.typical, m.first(), m.last(), m.size, samples.size, r.contrast, windowManager.defaultDisplay.refreshRate)) }
+            // 0 to 90 ms by chance: with a fixed time the changes would always meet the camera's pictures at the same moment.
             android.view.Choreographer.getInstance().postFrameCallback { f -> if (on) { val white = edges.size % 2 == 0; flash.setBackgroundColor(if (white) Color.WHITE else Color.BLACK); edges += DelayTest.Edge(f / 1e6, white); ui.postDelayed({ change(left - 1) }, 560L + (0..90).random()) } } }
+        // 26 changes of about .6 s are the 16 s in the text.
         fun count(k: Int) { if (!on) return; if (k > 0) { flash.text = "Hold the drone's camera about a hand's width from the middle of this screen, and keep it still. The screen flashes for 16 seconds.\n\nStarting in $k. Tap to stop."; ui.postDelayed({ count(k - 1) }, 1000) } else { flash.text = ""; h.post { look() }; ui.postDelayed({ change(26) }, 400) } }
         count(6)
     }
@@ -703,6 +717,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         private const val PERMISSION = "com.avatardroid.app.USB_PERMISSION"
         private const val MENU = 340                                    // dp
         private const val TAG = "AvatarStat"
+        // 80 degrees [G]: warns early, before the VTX protects itself.
         private const val HOT = 80.0
         private const val POWER_STEPS = 9                               // of 2 dB: up to 18 dB, the calibrated level of the adapter this was made with
         private const val BIND = 60_000L                                // ms for the button on the VTX

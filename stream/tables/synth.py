@@ -14,11 +14,13 @@ def _inv(P):
         e=np.flatnonzero(M[:,c]);M[e[e!=c]]^=M[c]
     return M[:,k:]
 INV=_inv(Hm[:,1152:]).astype(int);T=(np.arange(1152)//96==5).astype(int)
+# Fifth row of squares: its checks are turned round [M].
 def enc(b): return np.r_[b,INV@((Hm[:,:1152].astype(int)@b+T)%2)%2]
 def message(gog,vtx,state,rng):
     p=bytes([1,int(rng.integers(256)),state])+gog+vtx+bytes(rng.integers(0,256,2,np.uint8))+bytes(rng.integers(0,256,16,np.uint8));h=b'\xff\x5a\x0f\x1d\x00';return b'\x25\0\x25\0'+h+bytes([sum(h)&255])+p+(sum(p)&65535).to_bytes(2,'little')
 def blockbits(user,seq,copies,rng):              # -> 12x1536 of +-1 (+1 = bit 1)
     n=4 if copies==2 else 8;b=bytearray(144*n)
+    # Head as in stream/burst.h; 5a ends it.
     for k in range(0,144*n,288): b[k:k+8]=bytes([seq&255,0,0])+(32*len(user)).to_bytes(4,'big')+b'\x5a'
     b[8:8+len(user)]=user;w=np.unpackbits(np.frombuffer(bytes(b),np.uint8)).astype(int)^Q.WH[(5097+np.arange(1152*n))%32767];X=np.zeros((12,1536))
     c=np.concatenate([enc(w[1152*i:1152*i+1152])[Q.ORDER] for i in range(n)])*2.-1
@@ -37,17 +39,21 @@ def burst(blocks,layout,rng):                    # -> (tx antenna, 50, 1728) spe
             else: s=D[2*k+(((5>>(k%3))&1)^port)]*(1 if r%2==0 else a*(-1 if port else 1))
             t[q,r,d]=s*sc
     return t
+# 32704 of 32768: the last words of a long capture are not valid.
 def shot(spec,snr,cfo,off,rng,n=32704):
     """a random stretch of the 7.163 ms frame through a random two-path channel per antenna pair"""
+    # 160450 samples = 7.163 ms at 22.4 MS/s.
     x=np.zeros((2,160450+60000),complex)
     for q in range(2):
         for r in range(50): f=np.zeros(2048,complex);f[Q.K%2048]=spec[q,r];s=np.fft.ifft(f)*np.sqrt(2048);x[q,3000+2304*r:5304+2304*r]=np.r_[s[-256:],s]
     x[:,160450:]=x[:,:60000];m=int(n*28/25)//28*28+280;i=int(rng.integers(0,160450));y=np.zeros((2,m),complex);g=lambda:(rng.normal()+1j*rng.normal())/np.sqrt(2)
     for a in range(2):
+        # Two paths, the second five samples late and weaker: enough to make the channel uneven [G].
         for q in range(2): y[a]+=(1+.0*1j)*np.exp(2j*np.pi*rng.random())*x[q,i:i+m]*rng.uniform(.6,1)+.3*g()*x[q,i+5:i+5+m][:m]
     y=y*np.exp(2j*np.pi*cfo*np.arange(m)/22.4e6);y=resample(y,m//28*25,axis=1)[:,:n+100][:,:n];y=y*np.exp(2j*np.pi*off*np.arange(y.shape[1])/20e6)
     s=10**(-snr/20)*np.sqrt(1728/2048)/np.sqrt(2);y=y+s*(rng.normal(size=y.shape)+1j*rng.normal(size=y.shape));return y
 def pack(y,W=32768):
+    # 250: a usual strength of a real capture [G].
     g=250/np.sqrt(np.mean(abs(y)**2));v=np.zeros((2,W),complex);v[:,:y.shape[1]]=y*g;q=lambda z:(np.clip(np.round(z),-2048,2047).astype(np.int64)&4095).astype(np.uint64)
     return q(v[0].real)|q(v[0].imag)<<np.uint64(12)|q(v[1].imag)<<np.uint64(32)|q(v[1].real)<<np.uint64(44)
 if __name__=='__main__':

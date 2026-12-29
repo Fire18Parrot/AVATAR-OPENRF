@@ -24,19 +24,24 @@ object DelayTest {
     }
 
     fun evaluate(samples: List<Sample>, edges: List<Edge>): Result {
+        // The first change has no time before it to compare with.
         val e = edges.drop(1)
         fun mean(a: Double, b: Double, k: Int): Double { var s = 0.0; var n = 0; for (x in samples) if (x.t >= a && x.t < b) { s += x.v[k]; n++ }; return if (n > 0) s / n else Double.NaN }
         var tile = -1; var best = 0.0                                   // the field that follows the screen most surely
         for (k in 0 until COLS * ROWS) {
+            // Changes come every 560 to 650 ms. 330 to 480 ms after one the picture has surely settled, and the next has not come [G].
             val d = e.map { (mean(it.t + 330, it.t + 480, k) - mean(it.t - 120, it.t, k)) * if (it.white) 1 else -1 }.filter { !it.isNaN() }.sorted()
+            // The weakest quarter decides: a field that only sometimes follows is no use [G].
             if (d.size >= 6 && d[d.size / 4] > best) { best = d[d.size / 4]; tile = k }
         }
+        // 12 of 255: more than the noise of a camera [G].
         if (tile < 0 || best < 12) return Result(emptyList(), best, "The camera did not see the screen change. Hold it close to the middle of the screen, dim the room a little and try again.")
         val ms = ArrayList<Double>()
         for (x in e) {
             val a = mean(x.t - 120, x.t, tile); val b = mean(x.t + 330, x.t + 480, tile); val sign = if (x.white) 1 else -1; val half = (a + b) / 2
             if (!((b - a) * sign > best / 2)) continue
             val run = samples.filter { it.t >= x.t && it.t < x.t + 480 }
+            // Two pictures in a row past the middle: one alone may be noise.
             val i = run.indices.firstOrNull { j -> (run[j].v[tile] - half) * sign > 0 && (j + 1 >= run.size || (run[j + 1].v[tile] - half) * sign > 0) } ?: continue
             ms += run[i].t - x.t
         }

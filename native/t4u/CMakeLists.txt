@@ -5,6 +5,7 @@ cmake_minimum_required(VERSION 3.22)
 project(t4u C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# Hidden names: the app's library carries another version of the same radio code, and the two must not mix.
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../..)
@@ -35,5 +36,6 @@ target_include_directories(t4u PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${L} ${L}/txl
 target_compile_options(t4u PRIVATE -O2 -w)
 set_source_files_properties(${L}/txlab/vdec.cpp PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math;-fno-finite-math-only")
 set_source_files_properties(${L}/txlab.cpp ${L}/txlab/beacongen.cpp PROPERTIES COMPILE_OPTIONS "-O3")
+# 16384: newer Android phones have memory pages of 16 KB and refuse libraries laid out for 4 KB.
 target_link_options(t4u PRIVATE -Wl,--exclude-libs,ALL -Wl,-z,max-page-size=16384)
 target_link_libraries(t4u PRIVATE devourer log)

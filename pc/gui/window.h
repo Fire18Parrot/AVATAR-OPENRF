@@ -25,6 +25,7 @@ public:
     view_ = new VideoView(QImage()); view_->doubleClick = [this] { fullscreen(); }; row->addWidget(view_, 1); side_ = side(); loadFont(own_.value("font").toString()); row->addWidget(side_); col->addLayout(row, 1); bar_ = bar(); col->addWidget(bar_); setCentralWidget(root);
     auto key = [&](const QKeySequence &k, auto f) { connect(new QShortcut(k, this), &QShortcut::activated, this, f); };
     key(Qt::Key_F3, [this] { debug_->toggle(); }); key(Qt::Key_F11, [this] { fullscreen(); }); key(Qt::Key_Escape, [this] { if (isFullScreen()) fullscreen(); }); key(QKeySequence("Ctrl+R"), [this] { if (recb_->isEnabled()) record(); });
+    // 250 ms for text, 50 ms for the OSD [G]: the OSD is watched while flying, the text is not.
     connect(&tick_, &QTimer::timeout, this, [this] { refresh(); }); tick_.start(250); connect(&osdt_, &QTimer::timeout, this, [this] { if (!eng_ || busy_) return; auto s = eng_->osd(osdv_); if (!s.empty()) { osdv_ = s[0]; view_->osd(std::move(s)); } }); osdt_.start(50); refresh();
   }
   ~Window() override { if (closing_.joinable()) closing_.join(); if (eng_) eng_->stop(); }
@@ -39,6 +40,7 @@ public:
   }
   void replay(const QString &file, bool loop) { make(); radio_ = bind_ = hear_ = false; if (!eng_->start_replay(QFile::encodeName(file).toStdString(), loop)) return fail(); refresh(); }
   void stop(const QString &why = {}) {                                           // the engine needs up to a few seconds: not in the window's thread
+    // First the recording: the file must be closed even if the receiver hangs while stopping.
     if (!eng_ || busy_) return; note_ = why; busy_ = true; todo_.clear(); rec_.stop(); if (closing_.joinable()) closing_.join();
     closing_ = std::thread([this] { eng_->stop(); QMetaObject::invokeMethod(this, [this] { done(); }, Qt::QueuedConnection); }); refresh();
   }
@@ -50,6 +52,7 @@ protected:
 private:
   void make() {
     if (closing_.joinable()) closing_.join(); note_.clear(); status_.clear(); osdv_ = -1; ready_ = begun_ = false; view_->wipe(); const std::string a = QFile::encodeName(assets_).toStdString();
+    // 4: threads of the decoder [G].
     eng_ = std::make_unique<avrx::Engine>(avrx::EngineConfig{a + "/tables.bin", a + "/beacons.bin", a + "/commands.bin", 4}, avrx::EngineOut{[this](const uint8_t *d, size_t n, bool k, bool c) { rec_.put(d, n, k, c); view_->dec.put(d, n, k, c); }, [](const std::string &s) { std::fprintf(stderr, "%s\n", s.c_str()); }});
   }
   void fail() { note_ = json()["error"].toString("The receiver did not start."); eng_.reset(); view_->wipe(); refresh(); }

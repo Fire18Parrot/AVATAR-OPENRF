@@ -2,6 +2,8 @@
 // Format, tests and limits: research notes, s5_reply/REPORT.md; the Python twin is reply.py there. No ID and no carrier offset of a known VTX is built in.
 // Accepted: one-antenna pilot layout, two-antenna layout with a silent second port (V2 1S), two-antenna layout with both ports on (Alamouti).
 // An ID is returned only if all 1152 parity checks of its codeword, the header sum and the message sum are right.
+// Labels: [M] measured, [C] read from firmware code, [G] a guess. Same names and steps as in decoder.h, where the numbers of the signal are
+// explained; written separately so that it depends on nothing.
 #pragma once
 #include <algorithm>
 #include <array>
@@ -19,16 +21,20 @@ struct ReplyInfo { bool sync = false; int state = 0, block = 0, rows = 0, layout
 
 class ReplyDecoder {
   using cf = std::complex<float>; using cd = std::complex<double>;
+  // 96 taps, twice the video decoder's: answers are rare, so quality comes before speed
   static constexpr int N = 2048, CP = 256, L = 2304, NC = 1728, ND = 1536, NP = 192, G = 16, TAPS = 96, Z = 96;
   static constexpr double FS = 22.4e6;
 public:
+  // 18 carriers [G]: more than two crystals should be apart
   int max_shift = 18;      // whole carriers searched: +-18 = +-197 kHz, plus +-5.5 kHz from the prefix
+  // 6 of 12: every bit is sent several times, so half a block can be enough
   int need = 6;            // rows of 12 a block must have
   ReplyInfo info;
 
   ReplyDecoder() {
     for (int i = 0; i < NC; i++) K[i] = i < 864 ? i - 864 : i - 863;
     auto lfsr = [](std::vector<uint8_t> a, std::initializer_list<int> lags, size_t n) { while (a.size() < n) { int v = 0; for (int j : lags) v ^= a[a.size() - j]; a.push_back(uint8_t(v)); } return a; };
+    // The two pilot sequences and the whitening as shift registers instead of a table. Lags and start values were found from the video's tables [M]
     const auto P = lfsr({0,1,0,1,1,0,1,1,1,1,0}, {2, 3, 10, 11}, 2047), A = lfsr({1,1,1,0,1,1,0,1,1,1,0}, {9, 11}, 2047); wh = lfsr(std::vector<uint8_t>(15, 1), {14, 15}, 32767);
     for (int l = 0; l < 2; l++) for (int r = 0; r < 50; r++) {
       const int p = r / 2, c = (l ? 8 + 3 * p : 8 + 6 * r) % 9; int n = 0, d = 0;
@@ -37,12 +43,14 @@ public:
     }
     auto i0 = [](double x) { double s = 1, t = 1; for (int k = 1; k < 40; k++) { t *= x * x / (4. * k * k); s += t; } return s; };
     for (int p = 0; p < 28; p++) { double s = 0, t[TAPS]; for (int k = 0; k < TAPS; k++) { const double x = k - (TAPS / 2 - 1) - p / 28., w = x / (TAPS / 2.); t[k] = (std::abs(x) < 1e-9 ? 1 : std::sin(M_PI * x) / (M_PI * x)) * (std::abs(w) < 1 ? i0(6 * std::sqrt(1 - w * w)) / i0(6.) : 0); s += t[k]; } for (int k = 0; k < TAPS; k++) h28[p][k] = float(t[k] / s); }
+    // parity part of WiMAX's rate 1/2 code, z = 96 (IEEE 802.16e): the same as for the video
     static const int8_t B[12][24] = {
       {-1,94,73,-1,-1,-1,-1,-1,55,83,-1,-1,7,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1}, {-1,27,-1,-1,-1,22,79,9,-1,-1,-1,12,-1,0,0,-1,-1,-1,-1,-1,-1,-1,-1,-1}, {-1,-1,-1,24,22,81,-1,33,-1,-1,-1,0,-1,-1,0,0,-1,-1,-1,-1,-1,-1,-1,-1},
       {61,-1,47,-1,-1,-1,-1,-1,65,25,-1,-1,-1,-1,-1,0,0,-1,-1,-1,-1,-1,-1,-1}, {-1,-1,39,-1,-1,-1,84,-1,-1,41,72,-1,-1,-1,-1,-1,0,0,-1,-1,-1,-1,-1,-1}, {-1,-1,-1,-1,46,40,-1,82,-1,-1,-1,79,0,-1,-1,-1,-1,0,0,-1,-1,-1,-1,-1},
       {-1,-1,95,53,-1,-1,-1,-1,-1,14,18,-1,-1,-1,-1,-1,-1,-1,0,0,-1,-1,-1,-1}, {-1,11,73,-1,-1,-1,2,-1,-1,47,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,0,-1,-1,-1}, {12,-1,-1,-1,83,24,-1,43,-1,-1,-1,51,-1,-1,-1,-1,-1,-1,-1,-1,0,0,-1,-1},
       {-1,-1,-1,-1,-1,94,-1,59,-1,-1,70,72,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,0,-1}, {-1,-1,7,65,-1,-1,-1,-1,39,49,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,0}, {43,-1,-1,-1,-1,66,-1,41,-1,-1,-1,26,7,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0}};
     for (int i = 0; i < 12; i++) { deg[i] = 0; for (int j = 0; j < 24; j++) if (B[i][j] >= 0) { col[i][deg[i]] = j; rot[i][deg[i]++] = B[i][j]; } }
+    // order inside a codeword: the video's 768-entry order [M], here written out
     static const int16_t O[768] = {
       228,609,250,327,724,193,554,115,608,581,314,691,760,745,166,363,152,1,218,467,100,137,434,651,708,761,550,611,48,245,390,163,64,313,586,503,484,441,114,211,88,373,170,235,324,41,674,551,
       552,549,422,259,384,133,246,583,32,737,650,3,148,33,54,183,400,113,678,499,40,617,410,187,240,369,534,243,720,713,178,599,224,625,18,11,200,261,22,539,360,677,210,355,648,325,722,375,
@@ -99,6 +107,7 @@ private:
     std::vector<cd> cs(m - N + 1); std::vector<double> es(m - N + 1);
     for (int i = 0; i < m - N; i++) { cf c = 0; float e = 0; for (int a = 0; a < na; a++) { const cf p = x[a][i], q = x[a][i + N]; c += p * std::conj(q); e += .5f * (std::norm(p) + std::norm(q)); } cs[i + 1] = cs[i] + cd(c); es[i + 1] = es[i] + e; }
     double best = -1; int t0 = 0; cd bc; for (int i = 0; i < L; i++) { cd c = 0; double e = 0; for (int j = i; j < slots; j += L) { c += cs[j + CP] - cs[j]; e += es[j + CP] - es[j]; } const double s = std::abs(c) / std::max(e, 1e-30); if (s > best) { best = s; t0 = i; bc = c; } }
+    // .2 instead of the video's .35: a false start costs only time here, the checksums throw it out [G]
     info.cp = float(best); if (best < .2) return false;
     cfo = -std::arg(bc) * FS / (2 * M_PI * N); for (int a = 0; a < na; a++) for (int i = 0; i < m; i++) x[a][i] *= cf(std::polar(1., -2 * M_PI * cfo * i / FS));
     Y.clear(); sym.clear(); cf o[N];
@@ -117,6 +126,7 @@ private:
       double pw = 0; for (auto &y : Y) for (int q = 0; q < na; q++) for (int i = 0; i < 40; i++) pw += std::norm(y[q][bin(K[i] + b)]) + std::norm(y[q][bin(K[NC - 1 - i] + b)]);
       for (int l = 0; l < 2; l++) {
         for (int j = 0; j < ns; j++) for (int r = 0; r < 50; r++) { float nu = 0, de = 0; for (int q = 0; q < na; q++) { cf ac = 0, p[2] = {0, 0}; for (int k = 0; k < NP; k++) { const cf v = Y[j][q][bin(K[pos[l][r][k]] + b)] * sg[l][r][k]; ac += v * std::conj(p[k & 1]); p[k & 1] = v; de += std::norm(v); } nu += std::abs(ac); } M[j][r] = nu / std::max(de, 1e-30f); }
+        // the same limits as in decoder.h: .15 per row, at least five rows, 80 % of the best, 12 candidates [G]
         for (int r0 = -sym[ns - 1] + 4; r0 < 46; r0++) { double s = 0; int c = 0; for (int j = 0; j < ns; j++) { const int r = r0 + sym[j]; if (r >= 0 && r < 50) { s += M[j][r] - .15; c++; } } if (c >= 5) { H.push_back({s, pw, l, b, r0}); top = std::max(top, s); } }
       }
     }
@@ -126,6 +136,7 @@ private:
   }
   // channel on all carriers from the pilots idx[0..n), by a local quadratic fit over 7 pilots; returns the noise power
   float channel(const cf *z, int l, int r, const int *idx, int n, cf *H) const {
+    // least squares over 7 pilots, second order (the weights of a Savitzky-Golay filter); the first three rows are for the ends
     static const float W[4][7] = {{32, 15, 3, -4, -6, -3, 5}, {5, 4, 3, 2, 1, 0, -1}, {1, 3, 4, 4, 3, 1, -2}, {-2, 3, 6, 7, 6, 3, -2}}, D[4] = {42, 14, 14, 21}; cf v[NP], f[NP]; double nv = 0;
     for (int k = 0; k < n; k++) v[k] = z[pos[l][r][idx[k]]] * sg[l][r][idx[k]];
     for (int k = 0; k < n; k++) { cf t = 0; if (k < 3) for (int c = 0; c < 7; c++) t += v[c] * W[k][c]; else if (k >= n - 3) for (int c = 0; c < 7; c++) t += v[n - 1 - c] * W[n - 1 - k][c]; else for (int c = 0; c < 7; c++) t += v[k - 3 + c] * W[3][c]; f[k] = t / D[k < 3 ? k : k >= n - 3 ? n - 1 - k : 3]; nv += std::norm(v[k] - f[k]); }

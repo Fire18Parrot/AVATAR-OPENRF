@@ -1,4 +1,5 @@
 import numpy as np
+# Numbers from the standard, IEEE 802.11ac: carriers, pilots, puncturing patterns, scrambler x^7 + x^4 + 1, code 133/171, interleaver with 26 columns.
 # VHT80, 1 stream, short guard, BCC. Bits -> points of each symbol on the 234 data carriers.
 PIL=[-103,-75,-39,-11,11,39,75,103]; CAR=np.array([c for c in range(-122,123) if abs(c)>1 and c not in PIL])
 RATE={4:(4,702),3:(4,468),7:(6,1170),6:(6,1053),5:(6,936)}; PUN={(3,4):[1,1,1,0,0,1],(1,2):[1,1],(5,6):[1,1,1,0,0,1,1,0,0,1],(2,3):[1,1,1,0]}

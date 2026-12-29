@@ -1,9 +1,13 @@
 """Full bursts incl. start signal -> ONE VHT80 frame each, MCS from env (2, 3 or 4). mkpkt.py IN.cf32 OUT.npz FIRST COUNT OFFSET_MHZ LEVEL"""
 import numpy as np,sys,os
 from vht import *; from vhtpil import pilots; from towords import resample
+# Symbols and bytes that fill 4.0 to 5.3 ms. 65000 is near the most the format allows; 65440 made the sender hang [M]. -5: the packet begins 5 us before
+# the burst, for its first symbol, which cannot be shaped.
 MCS=int(os.environ.get('MCS','2')); NS,NB={2:(1482,65000),3:(1111,64980),4:(741,65000)}[MCS]; T1=-5.0; DT=0.   # burst = 0 is the start signal's start
 PRE=4096; BL=115200+PRE; PAD=12   # samples at 22.4 MS/s; PAD makes the length a multiple of 28
+# Head of a data frame to everybody (ff...). The two addresses are the example address of devourer's programs.
 HD=bytes([0x40,0,0,0]+[255]*6+[0x57,0x42,0x75,5,0xd6,0]*2+[0x80,0]); N,G,Y=256,32,288; NBP,ND={2:(2,351),3:(4,468),4:(4,702)}[MCS]; NC=234*NBP; H=NBP//2; SC={2:2,4:10}[NBP]**.5; LEV[1]=np.array([-1,1]); RATE[2]=(2,351); LV=LEV[H]; PU=PUN[{2:(3,4),3:(1,2),4:(3,4)}[MCS]]
+# VHT80 turns three quarters of the band by 180 degrees [802.11ac].
 START=(T1,); GAM=lambda c:np.where(np.asarray(c)<-64,1.,-1.); GC=GAM(CAR); GP=GAM(PIL); FR=perm(NBP); PUNC=np.flatnonzero(np.resize(np.array(PU,bool),2*ND)); assert len(PUNC)==NC
 def enc(x): c=conv(x); return points(c[np.resize(np.array(PU,bool),len(c))],NBP)/SC
 def frame(x):   # x: NS*702 scrambled bits -> frame bytes
@@ -16,6 +20,7 @@ class Solver:
         M=np.zeros((NC,ND+6),np.uint8)              # coded place j of a symbol = M * (6 bits before, 702 bits)
         for d in range(ND+6): e=np.zeros(ND+6,np.uint8); e[d]=1; c=conv(e)[12:]; M[:,d]=c[PUNC][FR]
         s.M=M; dist=abs(CAR*.3125-O); o=[]
+        # 10.2 and 11.5 MHz [G]: first the bits of the carriers under the video, then those just beside it.
         for lim in (10.2,11.5):
             c=[k for k in np.argsort(dist,kind='stable') if dist[k]<lim]; o+=([4*k+b for b in(0,2) for k in c]+[4*k+b for b in(1,3) for k in c] if NBP==4 else [2*k+b for b in(0,1) for k in c])
         o+=[NBP*k+b for k in np.argsort(dist,kind='stable') for b in range(NBP)]; seen=set(); o=[x for x in o if not(x in seen or seen.add(x))]
@@ -56,6 +61,7 @@ def make(x224,O,g,rng,log=None):
     for k in range(1,NS):
         a=k*Y; w=slice(a,a+Wn); r=T[:,w]-y[:,w]; free=np.zeros((1,Lb+La,1)); free[:,Lb:Lb+min(La-1,NS-k)]=1; d=np.zeros((c,Lb+La,len(CAR)),complex); cur=np.zeros_like(d); cur[:,Lb:]=X[:,k:k+La]
         s=(AH(Mb(r))-lam*cur)*free; p=s.copy(); e=dot(s,s)
+        # 12 and 6 rounds [G]: the error no longer falls after that.
         for _ in range(12 if k==1 else 6):
             q=(AH(Mb(A(p)))+lam*p)*free; al=e/np.maximum(dot(p,q),1e-30); d+=al*p; s-=al*q; e2=dot(s,s); p=s+e2/np.maximum(e,1e-30)*p; e=e2
         new=cur+d; v=new[:,Lb]*SC; LM=len(LV)-1; qi=np.clip(np.round((v.real+LM)/2),0,LM).astype(int); qq=np.clip(np.round((v.imag+LM)/2),0,LM).astype(int)
@@ -73,6 +79,7 @@ def received(fr,O,flip,ph=28.):   # two frames -> 20 MS/s around the video, burs
     n0=200; W=int(5580*80); z=np.zeros(W,complex)
     for q,f in enumerate(fr): s=wave(onair(f)); a=int(round((START[q]+n0)*80)); z[a:a+len(s)]+=s*(np.exp(1j*np.radians(ph+180*flip)) if q else 1)
     # packet start of the second frame (40 us) as noise of the same power
+    # 40 us: length of the head of a VHT packet, which nobody can shape.
     rng=np.random.default_rng(1); a=int(round((START[-1]+n0-40)*80)); z[a:a+3200]=np.std(s)*(rng.normal(size=(3200,2))@[1,1j])/2**.5
     fq=np.fft.fftfreq(W,1/80); Z=np.fft.fft(z*np.exp(-2j*np.pi*O*np.arange(W)/80)); Z[abs(fq)>=10]=0; h=np.fft.ifft(Z)[::4]; return h,10*np.log10(np.mean(abs(h)**2)/np.mean(abs(z)**2))
 if __name__=='__main__':

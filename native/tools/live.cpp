@@ -43,7 +43,9 @@ struct Out {
     if (mkv.active() && !mkv.add(d, n, key, ms)) { rfail = true; mkv.close(); std::fprintf(stderr, "RECORDING FAILED, is the disk full?\n"); }
   }
   void put(const uint8_t *d, size_t n, bool key, bool conf) {
+    // 120 pictures = 2 s [G].
     std::lock_guard l(m); if (conf) sets.assign(d, d + n); if (q.size() > 120) { lost += int(q.size()); q.clear(); wait = true; }
+    // 46 01 50: an "access unit delimiter" (H.265). Without it a player waits for the next picture before it shows this one.
     if (wait && !conf) { if (!key) { lost++; return; } wait = false; q.push_back(sets); } q.emplace_back(d, d + n); static const uint8_t aud[] = {0, 0, 0, 1, 0x46, 1, 0x50}; if (stream && !conf) q.back().insert(q.back().end(), aud, aud + 7); c.notify_one();   // the mark lets a player show the picture at once
   }
   void run() {
@@ -69,6 +71,7 @@ int main(int c, char **v) {
     e.quality(more); if (!e.start_radio(fd, t)) { std::fprintf(stderr, "%s\n", field(e.status(), "error").c_str()); return 1; } o.t = std::thread([&] { o.run(); });
     std::string s, was, cs; bool bound = false; const auto t0 = std::chrono::steady_clock::now();
     for (int k = 0; !g_stop && (secs <= 0 || std::chrono::steady_clock::now() - t0 < std::chrono::seconds(secs)); k++) {
+      // 100 ms: keyboard; every tenth time (1 s) the status.
       std::this_thread::sleep_for(std::chrono::milliseconds(100)); if (keys) { pollfd p{0, POLLIN, 0}; char b[100]; if (poll(&p, 1, 0) > 0) { if (!std::fgets(b, sizeof b, stdin)) keys = false; else { std::string w(b); while (!w.empty() && uint8_t(w.back()) <= 32) w.pop_back(); if (w == "more" || w == "less") e.quality(w == "more"); else if (!w.empty()) std::fprintf(say, "command %s %s\n", w.c_str(), e.command(w) ? "is being sent" : "refused"); } } }
       if (k % 10) continue; if (!asks.empty() && field(e.status(), "link") == "true" && asince++ % 9 == 0 && an < asks.size()) { std::fprintf(say, "ASK %d:%d:%d\n", asks[an][0], asks[an][1], asks[an][2]); e.ask(asks[an][0], asks[an][1], asks[an][2]); an++; }   // 9 linked seconds each
       if (!steps.empty() && field(e.status(), "link") == "true" && since++ % 8 == 0 && step < steps.size()) e.power(steps[step++]);   // 8 linked seconds each

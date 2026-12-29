@@ -4,38 +4,49 @@ avatar-stream                                   window
 avatar-stream screen | FILE [-t SECONDS] [-b]   without a window; FILE = picture or video (repeats); -b: bind the goggles first
 avatar-stream ids VTX_ID GOGGLES_ID             store the IDs of your own pair (8 hex digits each)"""
 import json,os,re,signal,subprocess,sys,threading
+# 30 pictures a second [G]: the robust mode's data rate is small, so more pictures would each look worse.
 H=os.path.dirname(os.path.realpath(__file__)); CF=os.path.expanduser('~/.config/avatar-stream.json'); FPS=os.environ.get('FPS','30')
 PIC=('.png','.jpg','.jpeg','.bmp','.webp','.tif','.tiff')
+# The program beside this file (AppImage) before the one in the build folder.
 TX=next((p for p in (os.environ.get('AVATAR_STREAM_TX',''),H+'/avatar-stream-tx',H+'/../build-pc/avatar-stream-tx') if p and os.path.exists(p)),None)
 def conf():
     try: return json.load(open(CF))
     except (OSError,ValueError): return {}
 def store(v,g):
+    # Checked here because the sending program would take a wrong text as another ID.
     if not all(re.fullmatch('[0-9a-fA-F]{8}',x) for x in (v,g)): raise ValueError('An ID has 8 characters, 0-9 and a-f.')
+    # 0600: the IDs are all that is needed to take the place of somebody's VTX.
     os.makedirs(os.path.dirname(CF),exist_ok=True); json.dump({'vtx':v.lower(),'goggles':g.lower()},open(CF,'w')); os.chmod(CF,0o600)
 def source(what):
+    # In the AppImage sys.executable is not a Python that has the system's gi and dbus modules.
     if what=='screen': return [sys.executable if not os.environ.get('APPIMAGE') else 'python3',H+'/screen.py']
     if not os.path.exists(what): raise ValueError('File not found: '+what)
+    # 1280x720 is the only size the burst's parameter sets describe. setsar: some videos have pixels that are not square.
     pic=what.lower().endswith(PIC); vf=f'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={FPS},format=yuv420p'
+    # -re: at the speed of the video. Without it ffmpeg fills the pipe and the picture on the goggles runs seconds behind.
     return ['ffmpeg','-v','fatal','-nostdin']+(['-re','-loop','1','-framerate',FPS] if pic else ['-re','-stream_loop','-1'])+['-i',os.path.abspath(what),'-an','-vf',vf,'-f','rawvideo','-']
 class Run:
     def __init__(s,what,seconds,say,bind=False):
         c=conf()
         if not TX: raise ValueError('avatar-stream-tx is not built yet, see README.')
         if 'vtx' not in c: raise ValueError('Enter the IDs of your VTX and goggles first.')
+        # Our own copy of the pipe is closed, so that ffmpeg ends when the sender does.
         s.a=subprocess.Popen(source(what),stdout=subprocess.PIPE,env=dict(os.environ,FPS=FPS)); s.b=subprocess.Popen([TX,'-v',c['vtx'],'-g',c['goggles']]+(['-t',str(seconds)] if seconds else [])+(['-b'] if bind else [])+[H+'/assets'],stdin=s.a.stdout,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,env=dict(os.environ,FPS=FPS)); s.a.stdout.close(); s.say=say; s.t=threading.Thread(target=s.read,daemon=True); s.t.start()
     def read(s):
         last=''
         for l in s.b.stdout:
             l=l.strip()
             if os.environ.get('VERBOSE'): print(l,flush=True)
+            # The words of main.cpp's output. The number of seconds stands in front of them.
             if 'READY' in l: s.say('Waiting for the goggles ...')
             elif re.search(r's  VIDEO$',l): s.say('Connected, sending the picture')
             elif re.search(r's  silent$',l): s.say('Lost the goggles, waiting ...')
             elif ' live: ' in l: s.say('Sending: '+l.split('live: ')[1])
+            # The last line that says something is shown if the program ends with an error.
             elif l and not any(x in l for x in ('devourer','"ev"','beacon:','closing','source ended')): last=l
         s.b.wait(); s.stop(); s.say('Stopped' if s.b.returncode in (0,-2) else 'Stopped with an error (%s): %s'%(s.b.returncode,last[:200]))
     def stop(s):
+        # SIGINT, not SIGKILL: the sender must close its sending queue first.
         if s.b.poll() is None: s.b.send_signal(signal.SIGINT)
         if s.a.poll() is None: s.a.terminate()
 def window():

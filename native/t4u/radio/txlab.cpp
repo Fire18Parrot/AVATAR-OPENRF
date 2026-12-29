@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// By timaa66. Labels: [M] measured with their one adapter, phone and VTX (docs/RTL8812BU.md; the numbers in brackets are the paragraphs there), [C] read
+// from code, [G] a guess. What has no label was chosen by the author; no comparison is written down, so treat it as [G].
 // See txlab.h. Slots, steering of the sender and the beacon order follow AVATAR-OPENRF's engine.cpp.
 #include <algorithm>
 #include <array>
@@ -41,6 +43,7 @@
 #include "txlab/tables_bin.h"
 
 #ifdef __ANDROID__
+// [G] both: receiving stops first when the picture or the USB thread gets no processor.
 static constexpr int kSpare = 2; /* processor threads left to the rest */
 #else
 static constexpr int kSpare = 3;
@@ -49,6 +52,8 @@ using namespace wsdr;
 using clk = std::chrono::steady_clock;
 using cf = std::complex<float>;
 namespace {
+// 35815 = the VTX's frame, 7163.0 us [M]. 20000 = 4 ms: about half a frame, so that sending never falls into the first capture. 2048 = one bank of 8192
+// samples at 20 MS/s.
 constexpr int64_t kP5 = 35815, kFirst5 = 20000, kBank5 = 2048, kGuardUs = 20; // fifths of a us
 constexpr size_t kBankN = 8192, kRing = 96, kWin = 32768, kBins = 72;
 constexpr double kSlotN = kP5 * 4.0; constexpr int64_t kNone = INT64_MIN;                  // samples at 20 MS/s
@@ -58,6 +63,7 @@ constexpr int kLiveN = 32256, kDiv = 3; /* or 2: less waiting, one copy to spare
 const char *phase_name(Phase p) { static const char *n[] = {"listen", "seed71", "scan", "quiet", "confirm", "link", "live", "over"}; return n[p]; }
 }
 
+// Late packets are lost calls, so sending and capturing go before everything else. Where the system refuses this, no harm is done.
 static void urgent(int nice) {
 #ifndef __EMSCRIPTEN__
   setpriority(PRIO_PROCESS, 0, nice); // this thread only, on Linux and Android
@@ -92,6 +98,7 @@ struct TxLab::Impl {
   // sender's state, read by the others
   std::atomic<int> phase{Listen}, seed{71}, variant{0}; std::atomic<int64_t> slot{0}, link0{-1}; std::atomic<uint64_t> sent{0}, missed{0};
   // what the decoders found
+  // 71: the value the adapter's scrambler starts with [M, also on the RTL8812EU].
   struct Heard { int run; int64_t slot; uint32_t vtx, gog; int state; }; std::mutex hm; std::vector<Heard> heard;
   std::atomic<uint64_t> looked{0}, busy{0}, synced{0}, replies{0}, blocks{0}, vsync{0}, vbad{0}; std::map<int, int> bits; float evm = 0; std::atomic<int> want_igi{0};
   std::atomic<float> noise{0}, level{0};
@@ -100,21 +107,25 @@ struct TxLab::Impl {
   std::array<double, kBins * 2> prof[2]{}; std::array<uint32_t, kBins> profn[2]{};
   rec::Recorder rec; std::atomic<int> recwant{0}; std::atomic<bool> filed[4]{}; void want(int k) { if (!recwant && !filed[k].exchange(true)) recwant = k; } /* one of each: 1 sending, 2 link, 3 answer */ std::string rectag; int64_t recphase = 0;
 
+  // [M, 4] with 29 to 41 the send queue filled up within .2 s, never seen at 48 or more; 0x3e = 62.
   int igi0 = 0x3e;
   Impl(const TxLabOpts &x, Out u) : o(x), out(std::move(u)) { lg->set_level(Logger::Level::Warn); want_igi = igi0 = Receiver::igi_for(o.gain_db, false); main = std::thread([this] { urgent(-16); run(); }); }
   ~Impl() { stop = true; qc.notify_all(); if (main.joinable()) main.join(); }
 
   // ---- live ----
+  // 4 steps = 44 kHz and 229 us: where the VTX and this adapter usually are [M]; both are corrected from the first block read.
   std::mutex vm; avrx::LiveVideo lv; std::atomic<int> askstep{2}, shift{4}, nfail{0}; std::atomic<bool> wide{false}; std::atomic<double> toff{229}; std::atomic<int64_t> newest{kNone}, freshslot{kNone}; /* slots: the last one read, the last one with new blocks */ std::atomic<bool> again_{false}; int64_t deafsince = 0; int deafs = 0; bool kicked = false; /* the VTX hears us while new blocks come; deaf...: sender's */ std::atomic<int64_t> f0{kNone}, lastok{0}, relinks{0}; // f0: the slot of this link's first beacon
   std::atomic<uint64_t> tried{0}, good{0}, skipped{0}, dropped{0}, fresh{0}, holed{0}, mended{0}; std::atomic<int> cost{0}, bestturn{0}; std::atomic<int> waiting{0}, searching{0}; struct Mean { std::atomic<int64_t> sum{0}; std::atomic<int> n{0}, most{0}; void add(int v) { sum += v; n++; if (v > most) most = v; } std::string take() { const int k = n.exchange(0); const int64_t t = sum.exchange(0); return std::to_string(k) + " of " + std::to_string(k ? t / k : 0) + " us, most " + std::to_string(most.exchange(0)); } } okus, badus, allus; /* time for blocks read, not read, and searched with every carrier */ std::atomic<int> stale{0}; /* blocks read since the last new one: many when the VTX repeats itself, none in a fade */ int maxq = 60; /* pieces in line, and the most there may be */ bool plenty = false; /* enough processor time to read every copy */ std::map<int, int> every; uint32_t gapat = 0; /* banks between two gaps: the stream's thread */ std::string tel, lastmsg, seenid; std::vector<float> rm; int gwait = 0; std::array<uint64_t, 3> freshturn{}; std::map<int64_t, int> setn; // under vm
   std::mutex cmdm; std::deque<std::vector<uint8_t>> cmds; // pieces of 10 bytes for the next beacons
   static int64_t nowms() { return std::chrono::duration_cast<std::chrono::milliseconds>(clk::now().time_since_epoch()).count(); }
   void answer(const std::vector<uint8_t> &body) { // a message to the VTX: outer frame, 10 bytes a beacon, twice
+    // Layout as in engine.cpp, pack(). Twice: there is no answer to wait for here.
     std::vector<uint8_t> u{0xff, 0x5a, 0x0f, uint8_t(body.size()), uint8_t(body.size() >> 8)}; unsigned h = 0, s = 0; for (uint8_t x : u) h += x; u.push_back(uint8_t(h)); for (uint8_t x : body) s += x; u.insert(u.end(), body.begin(), body.end()); u.push_back(uint8_t(s)); u.push_back(uint8_t(s >> 8));
     std::lock_guard l(cmdm); if (cmds.size() > 20) return; for (int t = 0; t < 2; t++) { for (size_t i = 0; i < u.size(); i += 10) { const size_t m = std::min<size_t>(10, u.size() - i); std::vector<uint8_t> e{uint8_t(m << 2)}; e.insert(e.end(), u.begin() + long(i), u.begin() + long(i + m)); cmds.push_back(std::move(e)); } for (int q = 0; q < 4; q++) cmds.push_back({}); }
   }
   void heardfrom(const std::vector<uint8_t> &p) { // a message of the VTX, under vm
     const std::string h = avrx::hexs(p); if (h == lastmsg) return; lastmsg = h; if (const std::string t = avrx::status_line(p); !t.empty()) tel = t;
+    // 29 bytes, type 1: the VTX's record with both IDs, see engine.cpp, whose().
     if (p.size() == 29 && p[0] == 1 && !o.send) { if (!idsread.exchange(true)) js("{\"ev\":\"ids\",\"goggles\":\"" + h.substr(6, 8) + "\",\"vtx\":\"" + h.substr(14, 8) + "\"}"); return; }
     if (p.size() == 29 && p[0] == 1) { const std::string id = h.substr(14, 8) + " (its goggles " + h.substr(6, 8) + ")"; if (id != seenid) { seenid = id; char want[9]; std::snprintf(want, 9, "%08x", uint32_t(vtxid)); note(std::string("the video names its VTX: ") + (h.substr(14, 8) == want ? "yours" : "ANOTHER ONE")); if (h.substr(14, 8) != want && o.live) foreign = true; } }
     if (p[0] == 4 && p.size() >= 40 && p.size() <= 80) { auto u32 = [&](size_t i) { return uint32_t(p[i]) | uint32_t(p[i + 1]) << 8 | uint32_t(p[i + 2]) << 16 | uint32_t(p[i + 3]) << 24; }; const uint32_t w = u32(9), hh = u32(13), n = u32(p.size() - 4); if (w >= 16 && w <= 8192 && hh >= 16 && hh <= 8192) { note("the VTX announces " + std::to_string(w) + "x" + std::to_string(hh) + " at " + std::to_string(u32(17)) + " pictures a second, confirming"); answer({8, uint8_t(n), uint8_t(n >> 8), uint8_t(n >> 16), uint8_t(n >> 24)}); } }
@@ -144,6 +155,7 @@ struct TxLab::Impl {
   void autorate(bool ok, float e) {
     if (!o.autorate) return; sigbad = sigbad * .93 + (ok ? 0 : .07); if (ok) sigq = sigq == 0 ? e : sigq * .9 + e * .1; if (askmost < 3) { goodfrom = 0; return; } const int64_t t = nowms();
     auto say = [&](const char *w) { if (++turnsn > 60) return; char b[120]; std::snprintf(b, sizeof b, "data rate %s: error %.1f dB, %.0f %% not read", w, sigq, sigbad * 100); note(b); };
+    // [M, 8] down at -13.5 dB, up again above -18 dB. The gap between the two and the growing waits keep the rate from going to and fro.
     if (askstep >= 3) { if (sigq > -13.5 || sigbad > .24) { askstep = 2; goodfrom = 0; upwait = t - upat < 8000 ? std::min<int64_t>(upwait * 2, 16000) : 2500; say("down"); } }
     else if (sigq < -18 && sigbad < .03) { if (!goodfrom) goodfrom = t; else if (t - goodfrom > upwait) { askstep = 3; upat = t; goodfrom = 0; say("up"); } } else goodfrom = 0;
   }
@@ -163,6 +175,7 @@ struct TxLab::Impl {
     while (seqs.size() > 40) { setn.erase(seqs.begin()->first); seqs.erase(seqs.begin()); }
     if (any) { const double d = r.sym0 / 20 - (190 - 2 * 2304 / 22.4 - j.blk * 12 * 2304 / 22.4) ; toff = std::clamp(double(toff) + .05 * (j.off + d - toff), o.send ? -600. : -9000., o.send ? 600. : 9000.); // where the burst lies against the slot
       nfail = 0; wide = false; if (const double cs = double(r.cfo) * 2048 / 22.4e6; !full && std::abs(cs - shift) > .6) shift = int(std::lround(cs)); /* it drifts with the VTX's temperature: all decoders follow */ if (full) { const int sh = int(std::lround(double(r.cfo) * 2048 / 22.4e6)); if (sh != shift) note("carrier step " + std::to_string(sh)); shift = sh; wide = false; } } else if (j.h1 > j.h0) ; else if (++nfail > 400) nfail = 0, wide = false; else if (nfail < 60) wide = false;
+    // 220: wanted strength, as 200 in engine.cpp.
     if (r.sync && r.rms[0] > 0) rm.push_back(std::max(r.rms[0], r.rms[1])); if (rm.size() >= 40) { std::nth_element(rm.begin(), rm.begin() + 30, rm.end()); const float db = 20 * std::log10(rm[30] / 220); level = rm[30]; rm.clear(); if (gwait > 0) gwait--; else if (std::abs(db) > 3) { want_igi = std::clamp(int(want_igi) + std::clamp(int(std::lround(db * .8f)), -8, 8), kLeast, 0x54); gwait = 1; } }
     if (any) antennas(r.rms[0], r.rms[1]);
     if (j.h1 <= j.h0 && linkedonce && (any || r.sync || known)) autorate(any, evm); return r.sync && !any;
@@ -178,6 +191,7 @@ struct TxLab::Impl {
       t - lastread < 1000 ? "true" : "false", (long long)(slot - f0), double(lv.pictures() - rate.pics) / d, double(lv.bytes - rate.bytes) * 8e-6 / d, (unsigned long long)lv.pictures(), (unsigned long long)F.keys, (unsigned long long)F.rows, (unsigned long long)F.got_rows, (unsigned long long)F.lost_pics, (unsigned long long)F.odd, (unsigned long long)lv.got, (unsigned long long)lv.lost, (unsigned long long)lv.dup, (unsigned long long)tried, (unsigned long long)good, (unsigned long long)skipped, (unsigned long long)dropped, (unsigned long long)freshturn[0], (unsigned long long)freshturn[1], (unsigned long long)freshturn[2], int(cost), int(askstep), float(evm), float(level), int(want_igi), (unsigned long long)sent, (unsigned long long)missed, (long long)relinks, (unsigned long long)bankn, (unsigned long long)gapn, int(runs), double(toff), (unsigned long long)spared, (unsigned long long)holed, (unsigned long long)mended, agen ? agesum / agen : 0., agemax, lv.width, lv.height, tl.c_str());
     if (++livesaid % 10 == 0) note("decoding: read " + okus.take() + "; not read " + badus.take() + "; searched " + allus.take() + "; most waiting " + std::to_string(mostwait.exchange(0))); agesum = agemax = 0; agen = 0; rate = {t, lv.pictures(), lv.bytes}; js(b);
   }
+  // 220: end of the proven beginning of a link, see engine.cpp, kDivFrom. 2 s: [C] the VTX's own timer.
   // Whether slot s of this link carries a beacon: every slot up to number 220, then every third.
   // The VTX repeats its last blocks until it hears the next call, and lets go after 2 s without one: when only old blocks come, call in every slot.
   std::atomic<uint32_t> vtxid{o.vtx}; std::atomic<bool> foreign{false}, idsread{false}; int holds = 0; bool chosen = false, linkedonce = false; std::atomic<int64_t> lastover{0}; // the VTX that is called; sender's; under vm: new blocks have come on this link; decoding fell behind
@@ -190,6 +204,7 @@ struct TxLab::Impl {
   // The burst of the slot after a call is new, and comes again when no call follows. So where a gap in the capture is due on a burst, no call: it comes twice.
   std::mutex bm; avrx::Beat beat; std::atomic<uint64_t> spared{0};
   bool due(int64_t sl) { const double n0 = kFirstN + double(sl) * kSlotN + (1304 + toff) * 20, n1 = n0 + 4 * 12 * 2304 / 22.4 * 20; std::lock_guard l(bm); return beat.on(n0 / double(kBankN), n1 / double(kBankN)); }
+  // [M] two banks are lost every 102 ms, in step with something in the chip that is not understood.
   bool calls(int64_t i) { if (i < 0) return false; if (i < 220 || deaf()) return true; if (div == 1 && o.pace == 2 && i > 320 && !nocall && due(f0 + i)) { nocall = true; spared++; return false; } nocall = false; return (i - 220) % div == 0; }
   bool nocall = false; // sender's: never two in a row
 
@@ -202,6 +217,7 @@ struct TxLab::Impl {
   }
 
   void sender() {
+    // + 2.5 MHz: the beacon's centre against the video's [M].
     auto *dev = device; avrx::BeaconMaker mk(o.centre_mhz == o.channel_mhz ? 0 : (o.channel_mhz - o.centre_mhz) * 1e6 + 2.5e6 + o.fine_hz);
     if (!mk.ok()) { fail("the beacons could not be made"); return; }
     const auto tap = devourer::build_stream_radiotap(devourer::parse_tx_mode_str("MCS7/40/SGI"), true);
@@ -226,6 +242,7 @@ struct TxLab::Impl {
       const int64_t s = now / kP5, ph = now % kP5;
       if (last < 0 && phase == Live && moved != kNone) { p0 -= moved; f0 = p0; moved = kNone; freshslot = newest = kNone; last = s; next.clear(); lastok = nowms(); resumed = nowms(); note("going on with the link in step"); continue; }
       if (last < 0) { hist.clear(); last = s; go(Phase(phase.load()), s); continue; } // (also after a restart of the capture: this step again)
+      // 1.8 to 5.4 ms after the slot's start: the gate is closed again, and there is time before the next one opens (see engine.cpp).
       if (s <= last || ph < 8800 || ph > 27000) continue;
       if (s > last + 1) missed += uint64_t(s - last - 1); last = s; slot = s;
       const int64_t i = s - p0; Phase p = Phase(phase.load()); if (i < 0) { next.clear(); if (i == -1 && p == Live) { next = make(0); nextfor = s + 1; nextph = p; } continue; }
@@ -241,13 +258,16 @@ struct TxLab::Impl {
         if (foreign) { fail("this video belongs to another link on the channel. If your goggles are on, turn them off, then start again"); return; }
         if (relink && !chosen && fresh - fresh0 >= 16) { chosen = true; relink = false; p0 = s - 150; f0 = p0; note("the VTX is still sending: going on with it"); break; }
         if (i >= 60 && i < 150 && !chosen) { std::lock_guard l(hm); uint32_t id = 0; for (auto &h : heard) if (h.run == run && h.slot >= p0 && h.gog == o.goggles && h.vtx) { id = h.vtx; if (id == vtxid) break; } if (id && (id == vtxid || i >= 140)) { chosen = true; char b[96]; if (id != vtxid) { std::snprintf(b, sizeof b, "{\"ev\":\"vtx\",\"id\":\"%08x\"}", id); vtxid = id; js(b); note("another VTX of these goggles answered: calling that one"); } else note("the VTX answered with its ID"); } }
+        // 150 searching beacons come first, so at 144 it is decided whether to go on to the linked ones.
         if (i >= 144 && i < 150 && !chosen && holds < 6) { holds++; p0 += 128; f0 = p0; break; } // no answer yet: search on, instead of calling a VTX that is not listening
         if (i > 840 && !chosen && good == good0) { anew(s, 5, p0); break; }
         if (i > 560 && i < 840 && good == good0 && vsync - sync0 >= 40) { note("the VTX answers but sends no video yet, calling again"); anew(s, 100, p0); break; }
+        // [M, 6] the VTX sends its answer again and again once it has let go; missing that cost 6 s.
         if (i > 420 && nowms() - waits < 200 && nowms() - lastnew > 300) { waits = 0; note("the VTX has let go of us and answers: calling it"); anew(s, 5, p0); break; }
         if (i > 420 && freshslot != kNone && !resumed) { const int64_t d = behind();
           if (!deafsince && d > 120 && stale >= 12) { deafsince = nowms() - d; kicked = false; deafs++; }
           if (deafsince && d < 60) { if (deafs <= 40) note("the VTX hears us again after " + std::to_string(nowms() - deafsince) + " ms" + (kicked ? ", with a new start of the capture" : "")); deafsince = 0; }
+          // [M, 7] few dropouts only: calling on through a fade was better than being silent for 2.4 s.
           if (deafsince && nowms() - deafsince > 600) { note("the VTX repeats itself, so it does not hear us: searching for it anew"); anew(s, 5, p0); break; } }
         if (i > (i < 3000 && !good ? 2800 : 840) && nowms() - lastok > (good ? 3000 : 20000)) { if (good != drygood) dry = 0; drygood = good; const bool quiet = ++dry % 3 == 0; note(std::string("no video for a while, calling the VTX again") + (quiet ? " after a pause, so that it starts afresh" : "")); anew(s, quiet ? 340 : 5, p0); /* going silent makes the VTX drop the link: only when calling on did not help twice */ } break;
       case Base: if (i == 8) want(1); if (i == 170) variant = 1; if (i == 100 || i == 335) profile(i > 200); if (ans) { note("the VTX answered with seed 71"); after = Link; go(Quiet, s); } else if (i >= 340) { variant = 0; seed = order[0]; go(Scan, s); } break;
@@ -301,18 +321,22 @@ struct TxLab::Impl {
   struct Way { const char *name; bool soft, ready, nofb; int again; int q; uint8_t close; bool nocs; }; // again: 1 queues, 2 whole MAC set up again
   static constexpr Way ways[] = {{"management queue", false, false, false, 0, 0x12, 0x10, false}, {"no rate fallback", false, false, true, 0, 0x12, 0x10, false}, {"high queue", false, false, false, 0, 0x11, 0x20, false}, {"best effort queue", false, false, true, 0, 0x00, 0x04, false}, {"voice queue", false, false, true, 0, 0x06, 0x01, false}, {"queues set up again", false, false, false, 1, 0x12, 0x10, false}};
   int way = 0;
+  // [M, on the RTL8812EU] otherwise the captures overwrite our packets.
   void pages() { // TX packets use pages 0..1007 of the FIFO: the capture ring starts at page 1024
     auto &io = device->_device; const uint16_t hq = io.rtw_read16(0x0230) & 0xfff, lq = io.rtw_read16(0x0234) & 0xfff, nq = io.rtw_read16(0x0238) & 0xfff, xq = io.rtw_read16(0x023C) & 0xfff; const uint16_t bd = 1008; if (hq + lq + nq + xq + 200 > bd) throw std::runtime_error("unexpected TX page setup");
     io.rtw_write16(0x0240, uint16_t(bd - hq - lq - nq - xq - 1)); io.rtw_write32(0x022C, io.rtw_read32(0x022C) | 1u << 31); for (uint16_t a : {0x0204, 0x0424, 0x0206, 0x0456}) io.rtw_write16(a, bd);
     io.rtw_write8(0x0208, uint8_t(io.rtw_read8(0x0208) | 1)); int n = 1000; while ((io.rtw_read8(0x0208) & 1) && --n) {} if (!n) throw std::runtime_error("TX page list failed"); }
   // At the edge of range, with much gain, calls got stuck in the chip (queue full with gain 29..41, never seen above; not its carrier sense, that made no difference). They pile up, and what leaves then is old: the VTX hears calls of the wrong moment. So the gain is never set below kLeast (the receiver's own noise is 18 steps there, far above the converter's), and when the VTX seems deaf, nothing is queued for a moment, so that the line empties. No register is read for this: the writes that set the gain need the last value read.
+  // 0x30 = 48, paragraph 4.
   static constexpr int kLeast = 0x30; int64_t quietfrom = 0; int quiets = 0;
   bool pause(int64_t s) { // slot s: queue nothing?
     if (!deafsince) { quietfrom = 0; return false; } if (!quietfrom) { quietfrom = s; if (++quiets <= 20) note("the VTX seems not to hear us: letting the queue run empty (gain " + std::to_string(int(want_igi)) + ")"); if (o.tx_antenna && txant >= 0) { std::lock_guard l(vm); if (nowms() - txat > 1000 && std::abs(antdb) < 6) sendfrom(1 - txant, "the VTX did not hear the other one"); } }
+    // 24 frames = .17 s: [M, 5] what leaves a full queue is up to .15 s old.
     const int64_t d = s - quietfrom; return d < 24; }
   int avail() { int n = 0; try { for (uint16_t a : {0x0230, 0x0234, 0x0238, 0x023C, 0x0240}) n += device->_device.rtw_read32(a) >> 16 & 0xfff; } catch (const std::exception &) { return -1; } return n; }
   void regs(const std::string &what) { auto &io = device->_device; std::string t = "regs " + what + ":"; char b[40]; for (uint16_t a : {0x0100, 0x0204, 0x0208, 0x020C, 0x0210, 0x0230, 0x0234, 0x0238, 0x023C, 0x0240, 0x0400, 0x0404, 0x0408, 0x040C, 0x0410, 0x0414, 0x0418, 0x041C, 0x0420, 0x0424, 0x0454, 0x045C, 0x04C8, 0x0520, 0x0524, 0x0550, 0x0808, 0x0838}) { std::snprintf(b, sizeof b, " %x=%08x", a, io.rtw_read32(a)); t += b; } note(t); }
 #ifndef __EMSCRIPTEN__
+  // Without waiting for each packet: a blocked send would stop the thread that also has to steer.
   std::unique_ptr<SendPipe> pipe;
   void put(int e, const uint8_t *d, size_t n) { if (pipe) pipe->send(e, d, n); else if (out.send) out.send(e, d, n); }
   void shut() { pipe.reset(); ses.reset(); }
@@ -324,6 +348,7 @@ struct TxLab::Impl {
     quietfrom = 0;
     Cpu8822b::resident = own; if (own) jaguar2::fw_override_8822b = Cpu8822b::resident_firmware(); else jaguar2::fw_override_8822b.clear();
     shut(); ses = std::make_unique<Session>(lg); Session &s = *ses; OpenOpts oo; oo.pid = kPid8812bu; oo.bw = 40; oo.offset = 1; oo.channel = (o.centre_mhz - 5000) / 5 - 2; oo.thermal_track = false; oo.sys_fd = o.fd;
+    // The same limits as for the other adapter: nothing above 5905 MHz and nothing in the weather radar's band.
     if (o.centre_mhz % 5 || o.centre_mhz < 5675 || o.centre_mhz > 5885) throw std::runtime_error("this frequency is not allowed, nothing was sent");
     s.open(oo); if (!s.superspeed()) throw std::runtime_error("the adapter is on USB 2; it needs a USB 3 port");
     device = dynamic_cast<RtlJaguar2Device *>(s.radio()); if (!device) throw std::runtime_error("this adapter is not an RTL8812BU");
@@ -333,6 +358,7 @@ struct TxLab::Impl {
     if (!out.send) pipe = std::make_unique<SendPipe>(s.handle(), s.context());
 #endif
     auto &io = device->_device; { uint8_t d[64] = {}; ep = device->tx_ep_for(d) & 15; } pages();
+    // The window for the random waiting time to 0 [802.11 calls it CW].
     for (uint16_t a : {0x500, 0x504, 0x508, 0x50c}) { const uint32_t v = io.rtw_read32(a); io.rtw_write32(a, v & 0xffff00ffu); } // no random wait
     io.rtw_write8(0x0550, uint8_t((io.rtw_read8(0x0550) & ~0x08) | 0x10)); // the chip's own beacon timer off: it held the program up every 102.4 ms (found by AVATAR-OPENRF)
   }
@@ -343,6 +369,7 @@ struct TxLab::Impl {
   StreamCfg setup(const Way &w, unsigned pulse) {
     Cpu8822b::no_reset = w.soft; Cpu8822b::say_ready = w.ready;
     StreamCfg c; c.la.rate_sel = 2; c.la.igi = want_igi; c.la.no_cca = true; c.la.dfir = 40; /* +-10..20 MHz folds in: the video lies at +8 */ c.la.dma_type = kDmaBothPaths8822b; c.depth = 512; c.guard_us = kGuardUs; c.drop_late = true; c.skip_late_us = 180; c.live_igi = &want_igi; if (o.live && o.send && o.tx_antenna) c.live_tx = &txant; c.rxdma_pulse_us = pulse;
+    // 8000 = 1.6 ms: longer than one beacon packet.
     c.tx_period5 = kP5; c.tx_open5 = 8000; c.tx_close = w.close;
     c.before_start = [this, w] { auto &io = device->_device; again(w.again); if (w.nocs) { io.rtw_write32(0x0520, (io.rtw_read32(0x0520) & 0xff00ffffu) | 0xC000u); io.rtw_write32(0x0524, io.rtw_read32(0x0524) & ~(1u << 11)); } io.rtw_write8(0x0522, w.close); };
     return c;

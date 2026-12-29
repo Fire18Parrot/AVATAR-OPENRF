@@ -2,6 +2,8 @@
 # LOCAL copy of framelock8822c.S that also releases one queued TX packet per period: REG 0x522 (TX pause) is opened for
 # 1.6 ms (longer than a packet; the host queues one per slot) every +70 fifths of a us, so packets leave on the chip's clock. *+60 enable, +64 next event5, +68 open, *+70 period5.
 # LOCAL: frame-locked gapped LA capture for the 8822C/E embedded CPU (MIPS16). Derived from stream8822c.S.
+# Labels: [M] measured on one adapter, [C] read from code, [G] a guess (explained in docs/RESEARCH.md of AVATAR-SBC-VRX).
+# Times are fifths of a microsecond: the clock register counts whole ones, the VTX's frame (7163.08 us) needs a finer step.
 #
 # A capture = one pass over the 128 KiB ring (banks 0 and 1, 16384 samples at 20 MS/s, 819.2 us). Captures are
 # armed on a schedule: arm5 += ival[parity] (fifths of a us, REG 0x568 x 5). Capture and shipping overlap:
@@ -55,13 +57,16 @@
         .text
         .globl  _start
 _start:
+        # 0x80208000 and 0xb864....: the CPU's data memory and the chip's registers as this CPU sees them [taken from the wifi-sdr project's programs].
         LI32    $16, 0x80208000         # s0 = state
         lui     $17, 0xb864             # s1 = MAC registers
+        # "WSL1": tells the host that this program and not the maker's is running.
         LI32    $2, 0x57534c31
         sw      $2, 0($16)
         li      $2, 1
         sw      $2, 0x08($16)
         NOW5
+        # 1 ms [G]: the host must be listening before the first capture is shipped.
         LI32    $3, 5000
         addu    $2, $2, $3
         sw      $2, 0x10($16)           # first capture 1 ms from now
@@ -84,6 +89,7 @@ main:   jal     tick                    # wait for a new capture
         sw      $2, 0x48($16)
         lw      $2, 0x50($16)
         sw      $2, 0x54($16)
+# `tick` in every wait loop: sending has no interrupt of its own, so a loop without it would make packets late.
 1:      jal     tick                    # wait until bank 0 is full
         nop
         NOW5
@@ -95,6 +101,7 @@ main:   jal     tick                    # wait for a new capture
         LI32    $7, 0x80208100          # a3 = bank 0 record
         b       ship
 
+# Not before the writer has stopped: bank 1 is shipped whole, its last part must be there.
 2:      jal     tick                    # bank 0 has gone: wait until the LA has stopped
         nop
         lw      $2, 0x0c($16)
@@ -102,6 +109,7 @@ main:   jal     tick                    # wait for a new capture
         LI32    $7, 0x80208180
 
 ship:   NOW5
+        # The stamps first: they describe the capture that is being shipped, and the next one may begin while its last parts are still going out.
         LI32    $6, 0xb87010b0          # trailer stamps
         sw      $2, 8($6)               # start5
         lw      $2, 4($16)
@@ -115,6 +123,7 @@ ship:   NOW5
         lw      $4, 0($7)
         LI32    $6, 0xb8701018
         li      $5, 32
+        # The prefix would be overwritten by the header the first part needs in front of it, so it travels in the trailer.
         COPYW                           # prefix [0, 128)
         lw      $4, 4($7)
         li      $5, 6
@@ -130,6 +139,7 @@ ship:   NOW5
         cmp     $5, $2
         btnez   3f
         li      $2, 1
+        # Only now: see the top, the writer needs 410 us to come round to what is still being shipped.
         sw      $2, 0x38($16)           # bank 1, chunks 0..2 gone: the next capture may start
 3:      lw      $6, 0($4)
         lw      $2, 8($4)
@@ -162,13 +172,16 @@ ship:   NOW5
 
 # Arms / stops the LA when due. Clobbers v0, v1, T.
         .align  2
+# $4 and $5 are saved to memory on every call. Slower than spare registers, but see the remark.
 tick:   sw      $4, 0x58($16)           # (parking these in $8/$9 crashed the CPU)
         sw      $5, 0x5c($16)
         NOW5
         lw      $4, 0x60($16)
+        # +60 is 0 for a program that only listens: then the sending queue is never touched.
         beqz    $4, 13f
         lw      $5, 0x64($16)
         subu    $5, $2, $5
+        # Difference and sign instead of a comparison: the clock is 32 bits long and runs over.
         slti    $5, 0
         btnez   13f
         lw      $4, 0x68($16)
@@ -177,8 +190,10 @@ tick:   sw      $4, 0x58($16)           # (parking these in $8/$9 crashed the CP
         sb      $4, 0x522($17)
         li      $4, 1
         sw      $4, 0x68($16)
+        # 1.6 ms: a packet is 4 ms long, but it only has to begin while the gate is open [M: one packet leaves in each slot].
         li      $5, 8000                # open 1.6 ms: one packet per slot
         b       12f
+# [M] the 0xff in the remark: later the sender also got stuck with 0x10, when the receive gain was very low. So which of the two did it is open.
 11:     li      $4, 0x10                # close (management queue only: 0xff wedged the sender now and then)
         sb      $4, 0x522($17)
         li      $4, 0
@@ -195,6 +210,7 @@ tick:   sw      $4, 0x58($16)           # (parking these in $8/$9 crashed the CP
         slti    $5, 0
         btnez   9f
         li      $3, 0
+        # 0x7c0: control of the capture unit; 0 stops it, 0xcb starts it [taken from the wifi-sdr project].
         sb      $3, 0x7c0($17)
         sw      $3, 0x0c($16)
         b       9f
@@ -202,6 +218,7 @@ tick:   sw      $4, 0x58($16)           # (parking these in $8/$9 crashed the CP
         subu    $5, $2, $5
         slti    $5, 0
         btnez   9f
+        # Arming refused: counted as skipped, and the schedule goes on in step. Capturing late would put every later capture in the wrong place.
         lw      $4, 0x38($16)
         beqz    $4, 6f
         li      $3, 0xcb
@@ -231,6 +248,7 @@ tick:   sw      $4, 0x58($16)           # (parking these in $8/$9 crashed the CP
         sw      $2, 0x3c($16)
 7:      lw      $4, 0x28($16)           # schedule the next slot
         addu    $5, $4, $16
+        # The list ends with a 0, so patterns of one to four captures need no length.
         lw      $5, 0x200($5)           # LOCAL: up to 4 intervals at +200, ended by a 0
         addiu   $4, 4
         addu    $2, $4, $16
@@ -242,9 +260,11 @@ tick:   sw      $4, 0x58($16)           # (parking these in $8/$9 crashed the CP
         addu    $4, $4, $5
         lw      $3, 0x1f0($17)
         lw      $5, 0x2c($16)
+        # Compared as a whole word: the tag in the top byte makes two equal corrections in a row count twice.
         cmp     $3, $5
         bteqz   8f
         sw      $3, 0x2c($16)
+        # Sign of the 24-bit number.
         sll     $3, $3, 8
         sra     $3, $3, 8
         addu    $4, $4, $3

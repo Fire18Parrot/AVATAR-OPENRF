@@ -10,6 +10,7 @@ class HevcSizeTest {
 
     @Test fun theVtx() = assertEquals(1280 to 720, hevcSize(hex(vtx)))
     @Test fun x265at720() = assertEquals(1280 to 720, hevcSize(hex("00000142010101600000030090000003000003005da00280802d16592a4932bc05a020000003002000000303c1")))
+    // 1088: coded in blocks of 64 or less, so 8 lines are cut off again.
     @Test fun x265at1080IsCroppedFrom1088() = assertEquals(1920 to 1080, hevcSize(hex("000001420101016000000300900000030000030078a003c08010e5964a924caf016808000003000800000300f040")))
     @Test fun afterAVps() = assertEquals(1280 to 720, hevcSize(hex("0000000140010c01ffff" + "00" + vtx)))
     @Test fun damagedGivesNull() {

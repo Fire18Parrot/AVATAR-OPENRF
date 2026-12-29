@@ -19,6 +19,7 @@
   }
   void bound(const QJsonObject &s) {                                             // saved at once; the receiver goes on with this VTX
     const QString id = s["found"].toString(); if (id.size() != 8) return stop("A VTX answered, but its ID could not be read. Bind again."); bind_ = false;
+    // 19 and 1d [M: the IDs seen so far]. A guess about all others, so it only asks.
     if (!id.startsWith("19") && !id.startsWith("1d") && QMessageBox::question(this, "Unusual VTX ID", QString("The ID is %1. Avatar VTX IDs normally start with 19 or 1d, so it may have been read wrongly. Save it?").arg(id)) != QMessageBox::Yes) return stop("The VTX was not saved.");
     set_.vtx = vtx_ = id; set_.save(); vid_->setText(id); note_.clear();
   }
@@ -41,6 +42,7 @@
     if (up && st != "stopped") begun_ = true;                                     // the receiver's thread needs a moment to begin
     if (up && hear_ && s["heard_vtx"].toString().size() == 8) return heard(s);
     if (up && (st == "error" || (st == "stopped" && begun_))) { const QString e = upper(s["error"].toString()); return stop(bind_ ? "Binding did not work. " + e : e.isEmpty() ? radio_ ? "The receiver stopped." : "End of the recording." : e); }
+    // 60 s [G]: how long the window waits for the button; the time counts from when the radio is ready, not from the click.
     if (up && bind_) { const QString b = s["bind"].toString(), step = s["bind_step"].toString("a"); if (st == "linking" && !readyAt_) readyAt_ = QDateTime::currentMSecsSinceEpoch();
       if (b == "found") { bound(s); return; } if (b == "failed") return stop("Binding did not work. " + s["bind_note"].toString() + "\nIs the VTX on, with its antenna, close to the adapter? Are all goggles off? Switch the VTX off and on, then try again.");
       const int left = int(std::max<qint64>(0, 60 - (QDateTime::currentMSecsSinceEpoch() - readyAt_) / 1000)); h = !readyAt_ ? "Starting the adapter, about 40 seconds.\nDo not press the button on the VTX yet." : step == "a" ? QString("Now press the bind button on the VTX. %1 s").arg(left) : step <= "c" ? "The VTX has answered. Leave it on." : "The VTX is saving the pairing. Leave it on until this is done.";
@@ -48,13 +50,16 @@
       if (left <= 0) return stop(g ? "The goggles were heard, but they are not linked with a VTX. Switch the VTX on, wait for the picture in the goggles, then try again." : QString("No goggles heard on %1 MHz. Are they on, close to the adapter and on this channel?").arg(set_.channel));
       h = !readyAt_ ? "Starting the adapter, about 40 seconds." : g ? QString("Goggles heard. Now switch the VTX on. %1 s").arg(left) : QString("Listening for your goggles on %1 MHz. %2 s").arg(set_.channel).arg(left);
     } else if (up && radio_) {
+      // 85 degrees, and more than four looks (1 s) in a row [G]: a single wrong value should not alarm anybody.
       const double t = tel["temp"].toDouble(); hot_ = t >= 85 ? hot_ + 1 : 0; ready_ |= st == "linking";
       if (hot_ > 4) h = QString("VTX hot: %1 °C. Check its fan or switch it off.").arg(t, 0, 'f', 0); else if (st == "checking") h = "Checking that your goggles are off."; else if (!ready_) h = "Starting the adapter, about 40 seconds."; else if (rec_.bad()) h = "Recording failed. Is the disk full?"; else if (!pr.isEmpty() && pr != "no_signal") h = problem(pr);
+      // 600 packets: about 4 s of calling (one packet in 7.163 ms).
       else if (!link && s["sent"].toInt() > 600) h = QString("No signal from VTX %1 on %2 MHz, trying again.").arg(vtx_).arg(set_.channel); else if (!link || !view_->has()) h = "Calling the VTX.";
     } else if (busy_) h = "Stopping."; else if (!eng_ && h.isEmpty()) h = !usb.first ? "Plug in the RTL8812EU adapter." : !usb.allowed ? "Press “Allow use of the adapter” first." : set_.vtx.isEmpty() ? "Have Avatar goggles? Press “Use my goggles' ID”.\nNo goggles? Press “Bind a VTX”." : "Press Start to watch.\nThis transmits: VTX with antenna and fan, goggles off.";
     if (h != view_->hint) { view_->hint = h; view_->update(); }
     // settings of the VTX, one after the other
     const QString cs = s["cmd_state"].toString(), cmd = s["cmd"].toString(); const bool can = up && radio_ && !bind_ && link && !tel.isEmpty(); vtxpage_->setEnabled(can); if (!can) todo_.clear(); else if (!later_.isEmpty()) { send(later_.section(':', 0, 0), later_.section(':', 1)); later_.clear(); }
+    // One at a time: the receiver holds only one command until the VTX has answered it.
     if (can && cs != "sending" && !todo_.empty()) { const auto t = todo_.front(); todo_.erase(todo_.begin()); const QString w = t.first == "vtxrec" ? t.second + ":0" : t.first + ":" + t.second; if (!eng_->command(w.toStdString())) note_ = "Not sent: " + name(t.first + ":" + t.second, labels_); }
     const QString shown = name(cmd == "9:0" || cmd == "10:0" ? "vtxrec:" + cmd.section(':', 0, 0) : cmd, labels_); answer_->setText(!can ? "Available while linked" : cs == "sending" ? "Sending " + shown : cs == "done" ? "The VTX took " + shown : cs == "failed" ? "No answer to " + shown + ". Try again." : "Linked, ready");
     // buttons

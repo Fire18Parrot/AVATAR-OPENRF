@@ -26,8 +26,10 @@ class Cabac {
   void renorm() { while (range < 256) { if (low < 256) bit(0); else if (low >= 512) { low -= 512; bit(1); } else { low -= 256; out++; } range <<= 1; low <<= 1; } }
 public:
   explicit Cabac(BitW &w_) : w(w_) {}
+  // 9.3.2.2: start state of a context from its table value and the QP.
   static Ctx init(int v, int qp) { const int pre = std::clamp((((v >> 4) * 5 - 45) * qp >> 4) + ((v & 15) << 3) - 16, 1, 126); return pre > 63 ? Ctx{pre - 64, 1} : Ctx{63 - pre, 0}; }
   void enc(Ctx &c, int b) {
+    // The standard's rangeTabLps (range of the less probable symbol) and, below, transIdxLps (next state after it).
     static const uint8_t R[64][4] = {{128,176,208,240},{128,167,197,227},{128,158,187,216},{123,150,178,205},{116,142,169,195},{111,135,160,185},{105,128,152,175},{100,122,144,166},{95,116,137,158},{90,110,130,150},{85,104,123,142},{81,99,117,135},{77,94,111,128},{73,89,105,122},{69,85,100,116},{66,80,95,110},{62,76,90,104},{59,72,86,99},{56,69,81,94},{53,65,77,89},{51,62,73,85},{48,59,69,80},{46,56,66,76},{43,53,63,72},{41,50,59,69},{39,48,56,65},{37,45,54,62},{35,43,51,59},{33,41,48,56},{32,39,46,53},{30,37,43,50},{29,35,41,48},{27,33,39,45},{26,31,37,43},{24,30,35,41},{23,28,33,39},{22,27,32,37},{21,26,30,35},{20,24,29,33},{19,23,27,31},{18,22,26,30},{17,21,25,28},{16,20,23,27},{15,19,22,25},{14,18,21,24},{14,17,20,23},{13,16,19,22},{12,15,18,21},{12,14,17,20},{11,14,16,19},{11,13,15,18},{10,12,15,17},{10,12,14,16},{9,11,13,15},{9,11,12,14},{8,10,12,14},{8,9,11,13},{7,9,11,12},{7,9,10,12},{7,8,10,11},{6,8,9,11},{6,7,9,10},{6,7,8,9},{2,2,2,2}};
     static const uint8_t L[64] = {0,0,1,2,2,4,4,5,6,7,8,9,9,11,11,12,13,13,15,15,16,16,18,18,19,19,21,21,22,22,23,24,24,25,26,26,27,27,28,29,29,30,30,30,31,32,32,33,33,33,34,34,35,35,35,36,36,36,37,37,37,38,38,63};
     const uint32_t l = R[c.s][(range >> 6) & 3]; range -= l;
@@ -39,6 +41,7 @@ public:
 
 class StreamFixer {
 public:
+  // [M] this VTX: 1280 x 720 in blocks of 64: 20 columns, 12 rows, one slice per row.
   static constexpr int W = 20, H = 12;                                        // CTUs
   std::function<void(const Bytes &)> out;                                     // one access unit at a time
   uint64_t pics = 0, lost_pics = 0, rows = 0, got_rows = 0, resync = 0, odd = 0, heads = 0, head_ctus = 0, keys = 0;
@@ -46,6 +49,9 @@ public:
   std::function<int(const Bytes &before, const Bytes &lead, const Bytes &head, int row)> probe;
   explicit StreamFixer(std::string cache = "") : cache_(std::move(cache)) {
     if (FILE *f = cache_.empty() ? nullptr : std::fopen(cache_.c_str(), "rb")) { ps_.resize(4096); ps_.resize(std::fread(ps_.data(), 1, ps_.size(), f)); std::fclose(f); }
+    // The bodies of the copied rows never change, so they are made once: for every first column and for full and cut rows (the last row is only 16 lines
+    // high,
+    // hence four 16 x 16 blocks). 107, 197, 185: start values of split_cu_flag and cu_skip_flag for P slices. QP 26 must be the one that skip() writes.
     for (int k0 = 0; k0 < W; k0++) for (int r : {0, 1}) { BitW w; Cabac c(w); auto split = Cabac::init(107, 26); decltype(split) skip[2] = {Cabac::init(197, 26), Cabac::init(185, 26)};
       for (int x = k0, n = 0; x < W; x++) { for (int k = 0; k < (r ? 4 : 1); k++, n++) { c.enc(split, 0); c.enc(skip[n > 0], 1); } c.term(x == W - 1); }
       while (w.n & 7) w.u(0, 1);
@@ -103,11 +109,15 @@ private:
   }
   static void add(Bytes &o, const Bytes &n) { o.insert(o.end(), {0, 0, 0, 1}); o.insert(o.end(), n.begin(), n.end()); }
   Bytes skip(int r, int x = 0) const { const bool first = !r && !x;
+    // Every bit of this header must agree with the VTX's own PPS/SPS: reference sets, SAO, QP offset, loop filter. For another stream it would have to
+    // be read
+    // from there.
     BitW w; w.u(first, 1); w.ue(0); if (!first) { w.u(0, 1); w.u(uint32_t(r * W + x), 8); }
     w.ue(1); w.u(uint32_t(cur_), 8); w.u(1, 1); w.u(0, 1);                    // P, POC, reference set 0 = previous picture
     w.u(0, 1); w.u(0, 2); w.u(0, 1); w.ue(4); w.ue(0); w.u(1, 1);             // no temporal MVs, no SAO, 1 merge candidate, QP 26, filter across
     w.u(1, 1); while (w.n & 7) w.u(0, 1);
     Bytes raw = w.b; const Bytes &b = body_[x][r == H - 1]; raw.insert(raw.end(), b.begin(), b.end());
+    // 00 00 0x would look like a start code, so a 03 goes in between (7.4.2).
     Bytes o{2, 1}; int z = 0; for (uint8_t c : raw) { if (z >= 2 && c <= 3) { o.push_back(3); z = 0; } o.push_back(c); z = c ? 0 : z + 1; } return o;
   }
   int good(int row) {

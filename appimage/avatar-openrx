@@ -2,11 +2,14 @@
 # Starts the receiver from the AppImage: menu, or  avatar-openrx gui | watch | ids | bind | permission | live OPTIONS
 H=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd); L=$H/usr/bin/live; A=$H/usr/share/avatar-openrx
 C=${XDG_CONFIG_HOME:-$HOME/.config}/avatar-openrx; F=$C/settings; mkdir -p "$C"
+# 5839: the channel used for most tests, not a rule of the VTX. Power 0: the lowest, more only when asked for.
 CHANNEL=5839 VTX="" GOGGLES="" POWER=0 MORE=0 RECORD=0 SECOND=0
+# Read line by line and checked, never run as a script: a damaged file must not start anything.
 while IFS='=' read -r k v; do case $k in
   CHANNEL) [[ $v =~ ^[0-9]{4}$ ]] && CHANNEL=$v;; VTX) [[ $v =~ ^[0-9a-f]{8}$ ]] && VTX=$v;; GOGGLES) [[ $v =~ ^[0-9a-f]{8}$ ]] && GOGGLES=$v;;
   RECORD) [[ $v =~ ^[01]$ ]] && RECORD=$v;; POWER) [[ $v =~ ^[0-9]{1,2}$ ]] && POWER=$v;; MORE) [[ $v =~ ^[01]$ ]] && MORE=$v;; SECOND) [[ $v =~ ^[01]$ ]] && SECOND=$v;; esac; done < <(cat "$F" 2>/dev/null)
 save() { printf '%s\n' "CHANNEL=$CHANNEL" "VTX=$VTX" "GOGGLES=$GOGGLES" "POWER=$POWER" "MORE=$MORE" "RECORD=$RECORD" "SECOND=$SECOND" > "$F"; }
+# 19: how the known IDs begin [M: IDs seen]. The rest is chance, so two people do not get the same.
 [ -n "$GOGGLES" ] || { GOGGLES=19$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n'); save; }
 if [ "$1" = live ]; then shift; exec "$L" "$@"; fi
 G=$(dirname "$L")/gui
@@ -32,11 +35,14 @@ watch() {
   "$L" "${O[@]}" -v "$VTX" "$A" - 2> >(tee "$C/last.log" | grep --line-buffered -E "^(command|RECORD|LOG (state|second|problem|picture|no blocks|command|the VTX announces))" >&2) | player; }
 bind() {
   ready || return 1; sending; echo "Put the VTX in bind mode with its button now. It will then no longer answer its goggles until you bind them again."; opts
+  # 230 s: the binding steps may take up to 3 minutes, and the adapter needs about 40 s before.
   "$L" "${O[@]}" -b -t 230 "$A" /dev/null 2> >(tee "$C/last.log" | grep --line-buffered -E "^(BOUND|LOG (state|bind|problem))") & p=$!; trap 'kill -INT $p' INT
+  # 8 s more after the ID is known: a moment of picture shows that the pairing holds [G].
   while kill -0 $p 2>/dev/null; do id=$(sed -n 's/^BOUND \([0-9a-f]\{8\}\).*/\1/p' "$C/last.log" 2>/dev/null | tail -1); [ -n "$id" ] && { VTX=$id; save; echo "Bound to VTX $VTX. You can watch now."; sleep 8; kill -INT $p; break; }; sleep 1; done
   wait $p; trap - INT; [ -n "$id" ] || echo "Not bound. Details: $C/last.log"; }
 hear() {
   ready || return 1; echo "Switch your goggles and your VTX on, on $CHANNEL MHz, and wait for the picture in the goggles (VTX with antenna and fan). This only listens, nothing is sent. The adapter may need about 40 s to start."
+  # 110 s: 40 s start, then about a minute to switch things on [G].
   "$L" -q -L -c "$CHANNEL" -t 110 "$A" /dev/null 2>&1 | tee "$C/last.log" | grep --line-buffered -E "^LOG (state|goggles|they)"; read -r _ g v < <(grep -E '^IDS [0-9a-f]{8} [0-9a-f]{8}$' "$C/last.log")
   if [ -n "$v" ]; then GOGGLES=$g VTX=$v; save; echo "Goggles $g, VTX $v. Switch the goggles off, then watch. Nothing has to be bound again."; else echo "No linked goggles heard on $CHANNEL MHz. Details: $C/last.log"; return 1; fi; }
 settings() { cat <<'E'

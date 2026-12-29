@@ -7,6 +7,7 @@
     auto *h = new QHBoxLayout; recb_ = new QPushButton("Record"); recb_->setToolTip("Ctrl+R"); connect(recb_, &QPushButton::clicked, this, [this] { record(); }); full_ = new QPushButton("Full screen"); full_->setToolTip("F11 or double click, Esc to leave"); connect(full_, &QPushButton::clicked, this, [this] { fullscreen(); }); h->addWidget(recb_); h->addWidget(full_); l->addLayout(h); l->addWidget(recl_ = text("", "soft"));
     l->addWidget(vtxl_ = text("", "head")); hearb_ = new QPushButton("Use my goggles' ID"); hearb_->setToolTip("For people with Avatar goggles: the VTX answers this program and the goggles, without binding again"); connect(hearb_, &QPushButton::clicked, this, [this] { askHear(); }); l->addWidget(hearb_); bindb_ = new QPushButton("Bind a VTX"); bindb_->setToolTip("For people without goggles"); connect(bindb_, &QPushButton::clicked, this, [this] { askBind(); }); l->addWidget(bindb_);
     l->addWidget(text("Channel", "soft")); chan_ = new QComboBox; for (auto &c : avrx::channels()) chan_->addItem(QString("%1 MHz%2").arg(c.channel_mhz).arg(c.extra ? " (check local rules)" : ""), c.channel_mhz); chan_->setCurrentIndex(chan_->findData(set_.channel)); connect(chan_, &QComboBox::activated, this, [this] { set_.channel = chan_->currentData().toInt(); set_.save(); }); l->addWidget(chan_);
+    // 0 .. 72: the adapter's power table, a quarter dB a step; 72 is the calibrated level.
     l->addWidget(powerl_ = text("", "soft")); power_ = new QSlider(Qt::Horizontal); power_->setRange(0, 72); power_->setValue(set_.power); connect(power_, &QSlider::valueChanged, this, [this](int v) { set_.power = v; powerText(); if (eng_ && !busy_) eng_->power(v); }); connect(power_, &QSlider::sliderReleased, this, [this] { set_.save(); }); l->addWidget(power_); powerText();
     auto box = [&](const QString &t, bool &b, auto f) { auto *k = new QCheckBox(t); k->setChecked(b); connect(k, &QCheckBox::toggled, this, [this, &b, f](bool v) { b = v; set_.save(); f(v); }); l->addWidget(k); return k; };
     more_ = box("Ask for more video data (less range)", set_.more, [this](bool v) { if (eng_ && !busy_) eng_->quality(v); }); second_ = box("Use a second adapter too", set_.second, [](bool) {}); second_->setToolTip("Another RTL8812EU, an RTL8812CU or an RTL8822CU. It only listens; its WiFi is off meanwhile."); auto_ = box("Record from the start", set_.record, [](bool) {});
@@ -15,6 +16,7 @@
     auto *fr = new QHBoxLayout; fr->addWidget(text("OSD font", "soft")); font_ = new QComboBox; font_->setFixedWidth(200); connect(font_, &QComboBox::activated, this, [this](int i) { chooseFont(i); }); fr->addWidget(font_); l->addLayout(fr);
     debug_ = own("Show receiver details over the picture (F3)", "debug", false, [this](bool v) { if (!v) { view_->debug.clear(); view_->update(); } });
     l->addWidget(usb_ = text("", "soft")); allow_ = new QPushButton("Allow use of the adapter"); connect(allow_, &QPushButton::clicked, this, [this] { allow(); }); l->addWidget(allow_);
+    // 8 hex digits: an ID has 32 bits.
     l->addWidget(text("Our goggles ID and the VTX ID", "soft")); gog_ = new QLineEdit(set_.goggles); vid_ = new QLineEdit(set_.vtx); auto *ids = new QHBoxLayout; for (QLineEdit *e : {gog_, vid_}) { e->setMaxLength(8); ids->addWidget(e); connect(e, &QLineEdit::editingFinished, this, [this] { static const QRegularExpression r("^[0-9a-f]{8}$"); if (r.match(gog_->text()).hasMatch()) set_.goggles = gog_->text(); if (r.match(vid_->text()).hasMatch()) set_.vtx = vid_->text(); set_.save(); gog_->setText(set_.goggles); vid_->setText(set_.vtx); }); } l->addLayout(ids); l->addStretch(1);
     vtxpage_ = page(l); vtxRows(l); tabs_->addTab(scroll(vtxpage_), "VTX settings"); o->addWidget(tabs_); noWheel(w); return w;
   }
@@ -28,6 +30,7 @@
   void list(QVBoxLayout *l, const QString &title, const QString &cmd, V v) {
     labels_.push_back({cmd, title, v}); auto *h = new QHBoxLayout; h->addWidget(new QLabel(title), 1); auto *c = new QComboBox; c->setFixedWidth(150); c->setPlaceholderText("choose"); for (auto &x : v) c->addItem(x.second, x.first); c->setCurrentIndex(-1); h->addWidget(c); l->addLayout(h);
     connect(c, &QComboBox::activated, this, [this, c, cmd] { const QString x = c->currentData().toString();
+      // 19 = 200 mW: from here on the VTX needs moving air.
       if (((cmd == "txp" && x.toInt() >= 19) || (cmd == "standby" && x == "0")) && QMessageBox::question(this, "More heat", "This makes the VTX hotter. Use it only with a fan or in flight, and only as strong as your local rules allow. Send it?") != QMessageBox::Yes) { c->setCurrentIndex(-1); return; } send(cmd, x); });
   }
   void slide(QVBoxLayout *l, const QString &title, const QString &cmd, V v, int at) {
@@ -37,6 +40,7 @@
   void vtxRows(QVBoxLayout *l) {
     l->addWidget(answer_ = text("", "head")); l->addWidget(text("The VTX keeps these. It does not tell its present values.", "soft")); auto plain = [](int i) { return QString::number(i); };
     auto part = [&](const char *t) { l->addSpacing(8); l->addWidget(text(t, "head")); };
+    // The commands' names and values are explained in native/tools/mkcmd_extra.cpp and in "avatar-openrx settings".
     part("Picture and power"); list(l, "Picture", "res", {{"720:60", "720p 60"}, {"720:100", "720p 100"}, {"1080:60", "1080p 60"}, {"1080:100", "1080p 100"}}); list(l, "VTX power", "txp", {{"10", "25 mW"}, {"19", "200 mW"}, {"21", "350 mW"}, {"23", "500 mW"}, {"24", "700 mW"}}); list(l, "Standby until armed", "standby", {{"1", "on, low power"}, {"0", "off, full power"}});
     part("Camera"); list(l, "Scene", "1", names({"day", "race", "night"})); slide(l, "Exposure", "2", nums({-10, -7, -3, 0, 3, 7, 10}, [](int i) { return QString::asprintf("%+.1f EV", i / 10.); }), 3); slide(l, "Saturation", "3", nums({1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, plain), 4); slide(l, "Sharpness", "4", nums({1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, plain), 4);
     list(l, "White balance", "5", nums({0, 3000, 4000, 5000, 5600, 6500, 7500}, [](int i) { return i ? QString("%1 K").arg(i) : QString("automatic"); })); list(l, "Noise reduction 3D", "27", names({"off", "low", "mid", "high"})); list(l, "Noise reduction 2D", "28", names({"off", "low", "mid", "high"}));

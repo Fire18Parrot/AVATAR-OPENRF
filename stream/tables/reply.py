@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
+# Labels: [M] measured, [G] a guess (explained in docs/RESEARCH.md of AVATAR-SBC-VRX).
 """Reads the VTX's first (BPSK) answer: goggles ID and VTX ID. Offline. Nothing about any ID is built in.
 usage: reply.py [-m VIDEO_OFFSET_MHZ] [-n words_per_shot] [-c cut_words] [-1] [-j procs] capture.u64 ...     (-1: first antenna only; -c: use only the first N words of a shot)
 decode(x, off): x = (antennas, samples) at 20 MS/s, off = video centre minus tuning in Hz -> list of dict(vtx, goggles, quality, ...)
 The C++ twin is native/avatar/reply.h; both follow the same steps."""
 import os,sys,numpy as np
 N,CP,L,NC,FS,G=2048,256,2304,1728,22.4e6,16
+# 8 carriers either way [G]: more than the usual two.
 MAXSHIFT=8                                    # whole carriers searched: +-8 = +-87.5 kHz, plus +-5.5 kHz from the prefix
 K=np.r_[-864:0,1:865]
 def _lfsr(seed,lags,n):
     a=list(map(int,seed))
     while len(a)<n: a.append(sum(a[-j] for j in lags)%2)
     return np.array(a,np.uint8)
+# Three scramblers. Taps and starts were found from recordings of a VTX [M], none is in a document.
 P=_lfsr('01011011110',(2,3,10,11),2047);A=_lfsr('11101101110',(9,11),2047);WH=_lfsr('1'*15,(14,15),32767)
+# Rate-1/2 code of WiMAX (IEEE 802.16e), squares of 96.
 BASE=np.array([[int(v) for v in r.split()] for r in """-1 94 73 -1 -1 -1 -1 -1 55 83 -1 -1 7 0 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1
 -1 27 -1 -1 -1 22 79 9 -1 -1 -1 12 -1 0 0 -1 -1 -1 -1 -1 -1 -1 -1 -1
 -1 -1 -1 24 22 81 -1 33 -1 -1 -1 0 -1 -1 0 0 -1 -1 -1 -1 -1 -1 -1 -1
@@ -26,27 +30,34 @@ BASE=np.array([[int(v) for v in r.split()] for r in """-1 94 73 -1 -1 -1 -1 -1 5
 43 -1 -1 -1 -1 66 -1 41 -1 -1 -1 26 7 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 0""".split('\n')])
 z=np.arange(96)
 LAYER=[[(j*96+(z+BASE[i,j])%96) for j in range(24) if BASE[i,j]>=0] for i in range(12)]          # per block row: columns of its 96 checks
+# The fifth row of squares has its checks turned round [M].
 TARGET=[int(i==5) for i in range(12)]
+# Order of the bits inside a word, found from recordings of 64QAM [M]; the BPSK blocks use the same.
 ORDER=np.load(os.path.dirname(os.path.abspath(__file__))+'/order.npy').astype(int);ORDER=np.r_[ORDER,ORDER+768,ORDER+1536]
+# 2593 and 5185 [M]: found by looking which rule leaves no open checks.
 U=2593*np.arange(9216)%9216;UROW,UCAR=U//768,767-U%768                                              # coded bit u -> row of the block, carrier (first copy; second copy 768 higher)
 U1=5185*np.arange(18432)%18432;UROW1,UCAR1=U1//1536,1535-U1%1536                                     # the same without repetition (8 words a block; seen after the changeover beacons)
 def coded(X,copies,u):                           # X: 12x1536 soft values of a block
     return X[UROW[u],UCAR[u]]+X[UROW[u],UCAR[u]+768] if copies==2 else X[UROW1[u],UCAR1[u]]
+# .15 [G]: two copies of a bit agree far more often than that.
 def copies_of(X): a,b=X[:,:768],X[:,768:];return 2 if (a*b).sum()>.15*abs(a*b).sum() else 1
 # pilots: layout 0 = one antenna (own comb per symbol), layout 1 = two antenna ports (rows in pairs)
 POS=np.zeros((2,50,192),int);SG=np.zeros((2,50,192));DAT=np.zeros((2,50,1536),int);SCR=np.zeros((2,50,1536))
 for l in (0,1):
+    # All pilot numbers: see native/avatar/decoder.h.
     for r in range(50):
         p=r//2;c=(8+3*p if l else 8+6*r)%9
         ph=(1903+(1364*(p-1)+3*1364)//3-1364-(p%3==1) if l and r&1 else 1903+682*r//3)+(231 if r>=32 else 0)
         m=K%9==c;POS[l,r]=np.flatnonzero(m);SG[l,r]=2.*P[(ph+np.arange(192))%2047]-1;DAT[l,r]=np.flatnonzero(~m);SCR[l,r]=1-2.*A[(1758+r%32-K[~m])%2047]
 # 28/25 resampler
+# 96 taps, Kaiser window with 6 [G].
 TAPS=96;_x=np.arange(TAPS)-(TAPS//2-1)-np.arange(28)[:,None]/28.;_w=_x/(TAPS/2.);H28=np.sinc(_x)*np.where(abs(_w)<1,np.i0(6*np.sqrt(np.clip(1-_w**2,0,None)))/np.i0(6.),0);H28/=H28.sum(1,keepdims=True)
 def resample(x):
     n=len(x)//25*25;m=n//25*28;pad=np.r_[np.zeros(TAPS//2-1),x[:n],np.zeros(TAPS)];num=np.arange(m)*25;i=num//28;W=np.lib.stride_tricks.sliding_window_view(pad,TAPS);o=np.empty(m,complex)
     for p in range(28):
         s=np.flatnonzero(num%28==p);o[s]=W[i[s]]@H28[p]
     return o
+# 7 pilots, second order [G].
 def smooth7(v):                               # local quadratic fit over 7 pilots, one-sided at the ends
     n=len(v);o=np.empty(n,complex)
     o[3:n-3]=np.convolve(v,np.array([-2,3,6,7,6,3,-2])/21.,'valid')
@@ -61,6 +72,7 @@ def sync(x):
     if slots<3*L: return None
     c=(x[:,:m-N]*x[:,N:].conj()).sum(0);e=(abs(x[:,:m-N])**2+abs(x[:,N:])**2).sum(0)/2
     run=lambda v:(lambda s:(s[CP:]-s[:-CP])[:slots].reshape(-1,L).sum(0))(np.r_[0,np.cumsum(v)]);c,e=run(c),run(e);s=abs(c)/np.maximum(e,1e-30);t0=int(s.argmax())
+    # .2 [G]: noise alone stays below.
     if s[t0]<.2: return None
     cfo=-np.angle(c[t0])*FS/(2*np.pi*N);x=x*np.exp(-2j*np.pi*cfo*np.arange(m)/FS);Y=[];sym=[];f=np.arange(N)
     for j in range(-1,m//L+1):
@@ -72,6 +84,7 @@ def hypotheses(Y,sym):
     """(score, in-band power, layout, carrier shift, row of the first symbol), best first"""
     H=[]
     for b in range(-MAXSHIFT,MAXSHIFT+1):
+        # 40 carriers at each edge.
         Z=Y[:,:,(K+b)%N];pw=float((abs(Z[:,:,:40])**2).sum()+(abs(Z[:,:,-40:])**2).sum())           # band edges: tells +-3 carriers from another row number
         for l in (0,1):
             M=np.empty((len(Y),50))
@@ -79,8 +92,10 @@ def hypotheses(Y,sym):
                 v=Z[:,:,POS[l,r]]*SG[l,r];M[:,r]=abs((v[:,:,2:]*v[:,:,:-2].conj()).sum(2)).sum(1)/np.maximum((abs(v)**2).sum((1,2)),1e-30)
             for r0 in range(-int(sym[-1])+4,46):
                 rr=r0+sym;ok=(rr>=0)&(rr<50)
+                # .15 a symbol: what a wrong row gives.
                 if ok.sum()>=5: H.append((float((M[np.flatnonzero(ok),rr[ok]]-.15).sum()),pw,l,b,r0))
     top=max(h[0] for h in H)
+    # The best dozen are tried: a wrong one is only found out by the error correction.
     return sorted((h for h in H if h[0]>max(.8*top,1.)),key=lambda h:-h[0]*h[1])[:12]
 def symbols(Y,sym,l,b,r0):
     """-> {row of the burst: (order row 0..47, 1536 soft values)}; positive = +1. Handles one stream (layout 0; layout 1 with one silent port) and two streams."""

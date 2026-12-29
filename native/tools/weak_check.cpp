@@ -23,13 +23,16 @@ struct Maker {
       std::swap(A[p], A[rank]); for (int i = 0; i < mt; i++) if (i != rank && get(A[i], c)) for (int k = 0; k < 37; k++) A[i][k] ^= A[rank][k]; pivot.push_back(c); low = std::min(low, c); rank++; }
   }
   std::vector<cf> block(int M, int seq) {
+    // 280 of 288 bytes: 8 are the head. 28: where the first word of a 64QAM block stands, see decoder.h.
     const int nw = 8 * M, nr = nw / 2, turn = M == 6 ? 28 : 0, len = 280 * nr; std::vector<uint8_t> o(size_t(nr) * 288); for (auto &x : o) x = uint8_t(g());
     for (int r = 0; r < nr; r++) { const uint8_t h[8] = {uint8_t(seq), uint8_t(len >> 8), uint8_t(len), 0, 0, 0, 0, 0x5a}; std::memcpy(&o[size_t(r) * 288], h, 8); }
     const auto &ga = M == 6 ? T.gather : D.gat[M / 2 - 1]; std::vector<uint8_t> air(size_t(12) * ND * M);
     for (int w = 0; w < nw; w++) { std::vector<uint8_t> c(2304, 0); const int src = ((w - turn) % nw + nw) % nw;
+      // 5097: start of the scrambler, see decoder.h.
       for (int b = 0; b < 1152; b++) { const size_t k = size_t(src) * 1152 + size_t(b); c[size_t(b / 96 * 96 + (b % 96 + 1) % 96)] = uint8_t((o[k >> 3] >> (7 - (k & 7)) & 1) ^ T.seq[(5097 + k) % 32767]); }
       for (size_t i = 0; i < pivot.size(); i++) { int x = get(A[i], 2304); for (int j = 0; j < low; j++) if (get(A[i], j)) x ^= c[size_t(j)]; c[size_t(pivot[i])] = uint8_t(x); }
       for (int i = 0; i < 2304; i++) air[size_t(ga[size_t(w) * 2304 + size_t(i)])] = c[size_t(i)]; }
+    // sqrt(42), sqrt(10), sqrt(2): they give each constellation the same mean power. Echo of .45 [G].
     const int Q = 1 << M / 2, H = M / 2; const double amp = M == 6 ? 6.4807407 : M == 4 ? 3.1622777 : 1.4142136; std::uniform_real_distribution<double> U; const cd echo = std::polar(.45, U(g) * 6.28); std::vector<cf> x(32256, 0);
     for (int r = 10; r < 27; r++) { std::vector<cd> X(NC, 0); const int comb = r & 1 ? 0 : 1; for (int k = comb; k < NP; k += 2) X[size_t(D.pos[1][r][k])] = D.sg[1][r][k];
       const int k2 = (r - 2) / 2, port = D.K[D.pos[1][r][comb]] & 1, a = k2 % 3 == 1 ? 1 : -1, row = (2 * k2 + (((5 >> (k2 % 3)) & 1) ^ port)) % 12;
@@ -47,6 +50,7 @@ int main(int argc, char **argv) {
   for (int M : {2, 4}) {
     std::vector<std::vector<cf>> tx; for (int i = 0; i < 8; i++) tx.push_back(m.block(M, i));
     std::printf("%s: signal over noise in each antenna, blocks read, time for one\n", M == 2 ? "QPSK" : "16QAM");
+    // 80 blocks for each step [G]: enough to see where reading stops, few enough to wait for.
     for (int db : {20, 14, 12, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0}) {
       std::normal_distribution<float> n(0, float(200 * std::pow(10, -db / 20.) * M_SQRT1_2)); Decoder D(T); D.bits_hint = M; int ok = 0; const int count = 80; double ms = 0;
       for (int i = -2; i < count; i++) {                                         // two clean ones first: a running link

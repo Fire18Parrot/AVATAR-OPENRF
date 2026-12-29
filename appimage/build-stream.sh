@@ -1,6 +1,7 @@
 #!/bin/bash
 # appimage/build-stream.sh [OUT]: builds the AppImage of avatar-stream in an Ubuntu 22.04 container (docker). APPIMAGETOOL = path of appimagetool.
 set -e; R=$(cd "$(dirname "$0")/.." && pwd); O=$(realpath -m "${1:-$R/build-appimage-stream}"); mkdir -p "$O"
+# Why this system: see appimage/build.sh.
 docker build -q -t avatar-stream-build - <<'D'
 FROM ubuntu:22.04
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends g++ cmake make pkg-config git libusb-1.0-0-dev libfftw3-dev qt6-base-dev libqt6opengl6-dev qt6-wayland libgl-dev libegl-dev libxkbcommon-dev libvulkan-dev nasm ca-certificates >/dev/null

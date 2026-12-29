@@ -9,11 +9,13 @@ fun hevcSize(sets: ByteArray): Pair<Int, Int>? = runCatching {
     var p = 0
     fun bits(n: Int): Int { var r = 0; repeat(n) { r = r shl 1 or (b[p shr 3] shr (7 - (p and 7)) and 1); p++ }; return r }
     fun ue(): Int { var n = 0; while (bits(1) == 0) check(++n < 31); return (1 shl n) - 1 + bits(n) }
+    // 96 = 88 + 8 bits. The order and lengths of all fields are those of H.265, 7.3.2.2.
     bits(4); val layers = bits(3); bits(1); p += 96                       // general profile and level
     val sub = List(layers) { bits(1) to bits(1) }; if (layers > 0) p += 2 * (8 - layers)
     sub.forEach { (profile, level) -> p += 88 * profile + 8 * level }
     ue(); val chroma = ue(); if (chroma == 3) bits(1)
     var w = ue(); var h = ue()
     if (bits(1) == 1) { val x = if (chroma == 1 || chroma == 2) 2 else 1; val y = if (chroma == 1) 2 else 1; w -= x * (ue() + ue()); h -= y * (ue() + ue()) }
+    // 64 to 8192 [G]: anything else is a damaged stream, not a picture.
     (w to h).takeIf { w in 64..8192 && h in 64..8192 }
 }.getOrNull()

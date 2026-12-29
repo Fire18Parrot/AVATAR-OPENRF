@@ -6,6 +6,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# "native": this program is computing all the time, so it uses all the processor has. Packages for others set something older (appimage/build.sh).
 set(ARCH native CACHE STRING "processor to build for")
 set(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
 set(A ${ROOT}/native/avatar)
@@ -17,6 +18,7 @@ add_subdirectory(${ROOT}/third_party/devourer devourer EXCLUDE_FROM_ALL)
 add_library(wsdr STATIC ${W}/rtlreg.cpp ${W}/session.cpp ${W}/la88xx.cpp ${W}/cpu88xx.cpp ${W}/c2h88xx.cpp ${W}/stream88xx.cpp ${W}/cpu8822c.cpp ${W}/stream_cu.cpp)
 target_include_directories(wsdr PUBLIC ${W} ${ROOT}/native/fw ${ROOT}/third_party/devourer/examples/common)
 target_link_libraries(wsdr PUBLIC devourer PkgConfig::USB)
+# -w: other people's code, its warnings are not ours to mend.
 target_compile_options(wsdr PRIVATE -w)
 add_executable(live ${ROOT}/native/tools/live.cpp ${A}/engine.cpp ${A}/beacongen.cpp)          # sends
 target_compile_definitions(live PRIVATE AV_RADIO)
@@ -30,6 +32,7 @@ target_link_libraries(beacon_iq PRIVATE Threads::Threads)
 target_link_libraries(replay PRIVATE Threads::Threads)
 foreach(t live replay osd_check decode_file beacon_iq)
   target_include_directories(${t} PRIVATE ${A})
+  # No finite-math-only: the decoder tests for values that are not numbers, and -ffast-math alone would throw those tests away.
   target_compile_options(${t} PRIVATE -O3 -march=${ARCH} -ffast-math -fno-finite-math-only -w)
 endforeach()
 # The desktop window: needs Qt 6.2 and FFmpeg's libavcodec; left out when they are missing

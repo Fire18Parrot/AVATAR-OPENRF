@@ -4,6 +4,7 @@
 // (mspFcProcessReply, 0x16532-0x16994):   $ X >  0  182 0  length (2)  |  53, a counter, 0, then for each text: length of this record, row, column, attribute, text  |  CRC-8 DVB-S2
 // The original $M> frames are understood too.
 #pragma once
+// Addresses are those of fpv_sky_service in the VTX's firmware 39.44.18 [C]. The MSP frames and the DisplayPort commands 0 to 5 are Betaflight's.
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -12,7 +13,9 @@
 namespace avrx {
 class Osd {
 public:
+  // the largest grid of MSP DisplayPort
   static constexpr int kCols = 60, kRows = 22;
+  // 1 s [G]: the VTX sends several screens a second
   void feed(const uint8_t *d, size_t n, int64_t ms = 0) { if (b_.empty()) since_ = ms; else if (ms - since_ > 1000) { b_.erase(b_.begin()); parse(); since_ = ms; } b_.insert(b_.end(), d, d + n); const size_t k = b_.size(); parse(); if (b_.size() != k) since_ = ms; }   // ms: time; a frame that takes more than a second has a damaged length
   void reset() { std::lock_guard l(m_); b_.clear(); vtx_ = false; draw_ = {}; shown_ = {}; mode_ = -1; cols_ = 30; rows_ = 16; version_++; frames_ = 0; bad_ = 0; }
   // version, columns, rows, then the cells row by row: character | page << 8 | blink << 15 (0 or 32: nothing). Empty if nothing changed since that version.
@@ -26,6 +29,7 @@ private:
   mutable std::mutex m_; Screen draw_{}, shown_{}; int cols_ = 30, rows_ = 16, mode_ = -1, frames_ = 0, bad_ = 0; uint16_t version_ = 1;
   static constexpr size_t kMax = 4096;                                         // the VTX's buffer
   std::vector<uint8_t> b_, p_; int64_t since_ = 0; bool vtx_ = false;   // vtx_: screens come packed by the VTX, whose grid is 53 x 20
+  // d5: CRC-8/DVB-S2, as MSP v2 wants it
   static uint8_t crc(uint8_t c, uint8_t b) { c ^= b; for (int i = 0; i < 8; i++) c = uint8_t(c & 128 ? c << 1 ^ 0xd5 : c << 1); return c; }
   // After a wrong checksum the search goes on right behind that frame's '$': a lost message must not cost the next frame too.
   void parse() {
@@ -40,6 +44,7 @@ private:
     }
     b_.erase(b_.begin(), b_.begin() + long(i));
   }
+  // & 3: the font page, 0x40: blinking (Betaflight's attribute byte)
   void text(int y, int x, int attr, const uint8_t *t, size_t n) { if (y >= kRows) return; const uint16_t a = uint16_t((attr & 3) << 8 | (attr & 0x40) << 9); for (size_t k = 0; k < n && t[k] && x + int(k) < kCols; k++) draw_[size_t(y * kCols + x) + k] = uint16_t(t[k] | a); }
   void packed() { vtx_ = true; draw_ = {}; for (size_t i = 3; i + 4 <= p_.size();) { const size_t n = p_[i]; if (n < 4 || i + n > p_.size()) break; text(p_[i + 1], p_[i + 2], p_[i + 3], &p_[i] + 4, n - 4); i += n; } show(); }   // the whole screen, every time
   void port() {

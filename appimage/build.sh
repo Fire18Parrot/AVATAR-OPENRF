@@ -1,6 +1,7 @@
 #!/bin/bash
 # appimage/build.sh [OUT]: builds the Linux AppImage in an Ubuntu 22.04 container (docker), so that it runs on older systems too. APPIMAGETOOL = path of appimagetool.
 set -e; R=$(cd "$(dirname "$0")/.." && pwd); O=$(realpath -m "${1:-$R/build-appimage}"); mkdir -p "$O"
+# 22.04: its C library is old enough for most systems still in use, and it has the oldest Qt this window works with (6.2).
 docker build -q -t avatar-openrx-build - <<'D'
 FROM ubuntu:22.04
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends g++ cmake make pkg-config libusb-1.0-0-dev qt6-base-dev libqt6opengl6-dev qt6-wayland libgl-dev libegl-dev libxkbcommon-dev libvulkan-dev nasm curl ca-certificates xz-utils >/dev/null
@@ -9,6 +10,7 @@ RUN mkdir /ff && cd /ff && curl -fsSLO https://ffmpeg.org/releases/ffmpeg-7.1.1.
 ENV PKG_CONFIG_PATH=/opt/ff/lib/pkgconfig
 D
 U=(-u "$(id -u):$(id -g)"); docker info -f "{{.SecurityOptions}}" | grep -q rootless && U=()          # rootless: root inside is you outside
+# x86-64-v3 (AVX2, about 2013 and later): the decoder is too slow without it [G: not measured].
 docker run --rm "${U[@]}" -v "$R:/src:ro" -v "$O:/out" avatar-openrx-build sh -ec '
   cmake -S /src/pc -B /out/b -DARCH=x86-64-v3 -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc" >/dev/null && cmake --build /out/b -j 6 --target live avatar-openrx-gui
   d=/out/AppDir; rm -rf $d; mkdir -p $d/usr/bin $d/usr/lib $d/usr/plugins $d/usr/share/avatar-openrx/osd $d/usr/share/doc/avatar-openrx; q=/usr/lib/x86_64-linux-gnu/qt6/plugins

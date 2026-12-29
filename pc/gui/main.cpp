@@ -43,6 +43,7 @@ struct Settings {                                                               
     if (f.open(QIODevice::ReadOnly)) for (const QString &l : QString::fromUtf8(f.readAll()).split('\n')) { const QString k = l.section('=', 0, 0), v = l.section('=', 1);
       if (k == "CHANNEL" && avrx::find_channel(v.toInt())) channel = v.toInt(); else if (k == "POWER") power = std::clamp(v.toInt(), 0, 72); else if (k == "VTX" && id.match(v).hasMatch()) vtx = v; else if (k == "GOGGLES" && id.match(v).hasMatch()) goggles = v;
       else if (k == "MORE") more = v == "1"; else if (k == "RECORD") record = v == "1"; else if (k == "SECOND") second = v == "1"; }
+    // 19: how the known IDs begin [M]. The rest is chance, so two people do not get the same.
     if (goggles.isEmpty()) { goggles = "19" + QString("%1").arg(QRandomGenerator::system()->bounded(1u << 24), 6, 16, QChar('0')); save(); }
   }
   bool save() const { QFile f(file); if (!f.open(QIODevice::WriteOnly)) return false; return f.write(QString("CHANNEL=%1\nVTX=%2\nGOGGLES=%3\nPOWER=%4\nMORE=%5\nRECORD=%6\nSECOND=%7\n").arg(channel).arg(vtx, goggles).arg(power).arg(int(more)).arg(int(record)).arg(int(second)).toUtf8()) > 0; }
@@ -54,6 +55,7 @@ class Recorder {                                                                
 public:
   void put(const uint8_t *d, size_t n, bool key, bool conf) {
     std::lock_guard l(m_); if (conf) { sets_.assign(d, d + n); return; } if (!on_ || bad_) return;
+    // A Matroska file holds one set of parameters, so a new picture size needs a new file.
     if (key && (!w_.active() || w_.sets() != sets_)) { w_.close(); int w = 0, h = 0; avrx::sets_size(sets_, w, h); QString p; do p = base_ + (files_ ? QString("-%1").arg(files_ + 1) : QString()) + ".mkv"; while (QFile::exists(p) && ++files_ < 1000); files_++; bad_ = !w_.open(QFile::encodeName(p).toStdString(), sets_, w, h); if (!t0_) t0_ = now(); }
     if (w_.active() && !w_.add(d, n, key, now())) { bad_ = true; w_.close(); }
   }
@@ -63,6 +65,7 @@ public:
   int seconds() const { const int64_t t = t0_; return t ? int((now() - t) / 1000) : 0; } QString base() { std::lock_guard l(m_); return base_; }
 };
 
+// a81a = RTL8812EU, c812 = RTL8812CU, c82c = RTL8822CU. uaccess: whoever sits at the computer, not everybody.
 static const char *kRule = "SUBSYSTEM==\"usb\", ATTR{idVendor}==\"0bda\", ATTR{idProduct}==\"a81a|c812|c82c\", TAG+=\"uaccess\"";
 struct Usb { int first = 0, second = 0; bool allowed = true; };                 // adapters plugged in; allowed: we may open them
 static Usb adapters() {
@@ -75,6 +78,7 @@ static Usb adapters() {
 #include "window.h"
 
 int main(int c, char **v) {
+  // "C": numbers in files and commands need a point, whatever the desktop's language is.
   QApplication app(c, v); std::setlocale(LC_NUMERIC, "C"); app.setStyle("Fusion");                       // the same look everywhere
   { QPalette p; const QColor bg(0x20, 0x28, 0x2b), in(0x16, 0x1c, 0x1e), fg(0xdf, 0xe6, 0xe8), ac(0x1e, 0x8a, 0x7c); for (auto r : {QPalette::Window, QPalette::Button}) p.setColor(r, bg); for (auto r : {QPalette::Base, QPalette::AlternateBase, QPalette::ToolTipBase}) p.setColor(r, in); for (auto r : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText, QPalette::ToolTipText}) p.setColor(r, fg);
     p.setColor(QPalette::Highlight, ac); p.setColor(QPalette::HighlightedText, Qt::white); p.setColor(QPalette::Light, QColor(0x41, 0x52, 0x5a)); p.setColor(QPalette::Mid, QColor(0x35, 0x43, 0x4a)); p.setColor(QPalette::Dark, in); app.setPalette(p); }

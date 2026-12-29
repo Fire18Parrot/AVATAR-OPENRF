@@ -1,6 +1,7 @@
 // Makes the goggles' beacons as WiFi packets (HT40, MCS7, short guard, BCC, scrambler seed 71) whose waveform contains the beacon.
 // Port of our Python {build_seq,build_bind,build_beacon,htpkt}.py and enc.py. Calculation only: sends nothing.
 // Every function may be called from any thread, keeps no state between calls and never throws: an empty result means bad arguments or no memory.
+// Labels used in these two files: [M] measured, [C] read from firmware code, [G] a guess.
 #pragma once
 #include <array>
 #include <complex>
@@ -10,7 +11,9 @@
 #include <vector>
 namespace avrx {
 
+// 264 Wi-Fi symbols of 540 bits: as few as cover the beacon's 0.94 ms, two before and one after it
 inline constexpr size_t kBeaconBytes = 17813;   // one packet WITHOUT the 4 checksum bytes (the adapter adds them), as in beacons.bin and commands.bin
+// [M] against one pair of goggles; how large an error the VTX tolerates is not known
 inline constexpr double kBeaconFineHz = 1046;   // measured fine correction, always added to beacon_off_hz
 
 struct BeaconPlan {

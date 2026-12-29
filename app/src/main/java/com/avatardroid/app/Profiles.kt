@@ -8,6 +8,7 @@ import java.util.Random
 /** A channel the receiver can use; [extra] ones are shown only after a switch. */
 data class Channel(val mhz: Int, val extra: Boolean) {
     companion object {
+        // The first four were tried or are the usual ones, see native/avatar/chanplan.h.
         val BUILT_IN = listOf(5735, 5770, 5805, 5839).map { Channel(it, false) } + listOf(5695, 5700, 5745, 5878).map { Channel(it, true) }
 
         /** What the receiver says it can do (a list of {mhz, extra}); the built-in list if that cannot be read. */
@@ -75,6 +76,7 @@ data class Profiles(val list: List<Vtx> = listOf(FIRST), val selected: Int = 0, 
             val o = JSONObject(json!!); val a = o.optJSONArray("list") ?: JSONArray()
             val l = (0 until a.length()).mapNotNull { a.optJSONObject(it) }.mapNotNull { v ->
                 val id = Vtx.id(v.optString("id")) ?: return@mapNotNull null
+                // 5650 to 5925 MHz: outside of it is no channel of these VTXs, so the value is damaged.
                 Vtx(Vtx.name(v.optString("name")) ?: "VTX $id", id, v.optInt("channel").takeIf { it in 5650..5925 } ?: CHANNEL, Vtx.id(v.optString("goggles")) ?: Vtx.OLD)
             }.distinctBy { it.id }.ifEmpty { listOf(FIRST) }
             Profiles(l, l.indexOfFirst { it.id == o.optString("selected") }.coerceAtLeast(0), o.optBoolean("extra"), Vtx.id(o.optString("me")))

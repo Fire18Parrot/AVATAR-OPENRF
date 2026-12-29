@@ -1,4 +1,5 @@
 import numpy as np,sys
+# 200: strength of a real capture. .4: rounding noise of the converter [G]. 3 and the other seeds: fixed, so that each run gives the same.
 def words(x20,level=200,noise=0,rng=np.random.default_rng(3),W=114688,lead=3000):
     x=np.zeros(W,complex); x[lead:lead+len(x20)]=x20*level/np.std(x20)
     r=[]; com=(rng.normal(size=(W,2))@[1,1j])

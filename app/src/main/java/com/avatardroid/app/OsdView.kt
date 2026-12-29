@@ -21,12 +21,14 @@ class OsdView(c: Context) : View(c) {
         Thread {
             val b = runCatching { c.assets.open("osd/BTFL_000.bmp").use { BitmapFactory.decodeStream(it) } }.getOrNull() ?: return@Thread
             val px = IntArray(b.width * b.height); b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
+            // 7f7f7f is the transparent colour of these font pictures.
             for (i in px.indices) if (px[i] and 0xffffff == 0x7f7f7f) px[i] = Color.TRANSPARENT
             val f = Bitmap.createBitmap(px, b.width, b.height, Bitmap.Config.ARGB_8888); post { font = f; invalidate() }
         }.start()
     }
 
     /** Takes the newest screen, if there is one. Main thread. */
+    // 0 and 32 are empty characters.
     fun update() { val s = Native.osd(version) ?: return; if (s.size < 3 || s.size != 3 + s[1] * s[2]) return; version = s[0].toInt() and 0xffff; cells = s; busy = (3 until s.size).any { val n = s[it].toInt() and 0x1ff; n != 0 && n != 32 }; invalidate() }
 
     override fun onDraw(g: Canvas) {
@@ -38,6 +40,7 @@ class OsdView(c: Context) : View(c) {
             from.set(n % 16 * gw, n / 16 * gh, (n % 16 + 1) * gw, (n / 16 + 1) * gh)
             to.set(width * c / cols, height * r / rows, width * (c + 1) / cols, height * (r + 1) / rows); g.drawBitmap(f, from, to, paint)
         }
+        // 400 ms: blink rate [G], the same as in the PC window.
         removeCallbacks(turn); if (blinks) postDelayed(turn, 400)
     }
 }

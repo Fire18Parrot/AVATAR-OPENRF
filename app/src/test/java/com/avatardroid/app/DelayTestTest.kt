@@ -8,6 +8,7 @@ import java.util.Random
 class DelayTestTest {
     /** A camera that sees the screen in a part of its picture, pictures every 10 ms that are looked at every 4 ms, noise. */
     private fun run(delay: Double, seen: Boolean = true): DelayTest.Result {
+        // 4: a fixed start, so that every run has the same noise.
         val r = Random(4); val edges = ArrayList<DelayTest.Edge>(); var t = 1000.0; var w = false
         repeat(26) { w = !w; edges += DelayTest.Edge(t, w); t += 560 + r.nextInt(90) }
         val s = ArrayList<DelayTest.Sample>(); var q = 700.0

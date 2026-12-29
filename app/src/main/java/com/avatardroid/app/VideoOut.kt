@@ -13,6 +13,7 @@ import java.util.concurrent.atomic.AtomicInteger
 /** The pictures through the phone's HEVC decoder onto the screen. A decoder that fails is made anew and goes on at the next key frame. */
 class VideoOut : Native.Sink {
     private class Unit(val data: ByteArray, val key: Boolean, val sets: ByteArray, val at: Long = System.nanoTime())     // with the parameter sets it was made for
+    // 30 pictures = half a second [G]: later than that nobody wants to see them.
     private val queue = LinkedBlockingQueue<Unit>(30)
     @Volatile private var csd: ByteArray? = null
     @Volatile private var surface: Surface? = null
@@ -44,6 +45,7 @@ class VideoOut : Native.Sink {
     fun attach(s: Surface) {
         detach()
         surface = s; needKey = true
+        // 120: asks the phone for its fast display mode, since a picture waits less for the next refresh there.
         if (Build.VERSION.SDK_INT >= 30) runCatching { s.setFrameRate(120f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT) }
         thread = Thread({ loop(s) }, "video").apply { priority = Thread.MAX_PRIORITY; start() }
     }
@@ -71,19 +73,24 @@ class VideoOut : Native.Sink {
                 if (needKey && !u.key) continue
                 val d = codec ?: MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_HEVC).also {
                     codec = it
+                    // A size that cannot be read is only a hint for the decoder; it finds the true one in the stream.
                     val (w, h) = hevcSize(u.sets) ?: (1920 to 1080)
                     val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_HEVC, w, h)
+                    // One byte a pixel: no compressed picture comes near it, and some decoders refuse a picture larger than their default.
                     f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, w * h)
                     f.setByteBuffer("csd-0", ByteBuffer.wrap(u.sets))
+                    // 0 = real time; low latency exists from Android 11 on.
                     f.setInteger(MediaFormat.KEY_PRIORITY, 0)
                     if (Build.VERSION.SDK_INT >= 30) f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
                     it.configure(f, s, null, 0); it.start(); decoder = it.name
                     Log.i(TAG, "decoder ${it.name}, stream ${w}x$h")
                 }
+                // 4 ms: no input buffer free, so first look for finished pictures again.
                 val i = d.dequeueInputBuffer(4000)
                 if (i < 0) { late = u; continue }
                 needKey = false
                 d.getInputBuffer(i)!!.apply { clear(); put(u.data) }
+                // 16667 us: the times are made up (60 a second); they only have to rise and to name the picture. 60: no memory for lost ones.
                 since[n * 16667] = u.at; if (since.size > 60) since.clear()
                 d.queueInputBuffer(i, 0, u.data.size, n++ * 16667, if (u.key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
             } catch (e: InterruptedException) {
@@ -91,6 +98,7 @@ class VideoOut : Native.Sink {
             } catch (e: Exception) {
                 Log.w(TAG, "decoder failed, starting it again", e)
                 close(); needKey = true; late = null; restarts.incrementAndGet()
+                // 50 ms: a decoder that fails at once should not keep the processor busy.
                 try { Thread.sleep(50) } catch (_: InterruptedException) { break }
             }
         }

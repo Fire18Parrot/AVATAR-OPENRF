@@ -11,10 +11,12 @@ target_include_directories(usb-1.0-static PRIVATE ${LU}/android ${LU}/libusb/os 
 target_compile_options(usb-1.0-static PRIVATE -w)
 target_link_libraries(usb-1.0-static PUBLIC log)
 file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/pkgconfig)
+# devourer asks pkg-config for libusb; this file sends it to the one built here instead of the computer's own.
 file(WRITE ${CMAKE_BINARY_DIR}/pkgconfig/libusb-1.0.pc "Name: libusb-1.0\nDescription: libusb (built in-tree)\nVersion: 1.0.29\nLibs:\nCflags: -I${LU}/libusb\n")
 set(ENV{PKG_CONFIG_LIBDIR} ${CMAKE_BINARY_DIR}/pkgconfig)
 set(ENV{PKG_CONFIG_PATH} ${CMAKE_BINARY_DIR}/pkgconfig)
 set(ENV{PKG_CONFIG_SYSROOT_DIR} "")
+# Only the chip families that this receiver knows: a smaller library.
 foreach(opt JAGUAR1 8814 JAGUAR2_8821C 8733B KESTREL_8852B KESTREL_8852C)
   set(DEVOURER_${opt} OFF CACHE BOOL "" FORCE)
 endforeach()
@@ -30,6 +32,7 @@ target_include_directories(wsdr PUBLIC ${W} ${CMAKE_CURRENT_SOURCE_DIR}/fw ${ROO
 target_link_libraries(wsdr PUBLIC devourer)
 target_compile_options(wsdr PRIVATE -O2 -w)
 add_library(avatardroid SHARED avatar/engine.cpp avatar/beacongen.cpp jni/jni.cpp)
+# See pc/CMakeLists.txt for the two math options.
 target_compile_definitions(avatardroid PRIVATE AV_RADIO)
 target_include_directories(avatardroid PRIVATE avatar)
 target_compile_options(avatardroid PRIVATE -O3 -ffast-math -fno-finite-math-only -Wall -Wno-misleading-indentation)

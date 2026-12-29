@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // In place of libt4u.so when it was not built (see build.sh): no RTL8812BU, everything else works.
+// So that the app needs no second way through its code: the same functions, which only say that the support is missing.
 #include <cstring>
 #include "t4u.h"
 int t4u_start(int, int, uint32_t, uint32_t, int, struct t4u_out) { return 0; }
